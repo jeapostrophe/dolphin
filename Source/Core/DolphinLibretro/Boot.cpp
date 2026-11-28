@@ -41,6 +41,7 @@
 #include "UICommon/UICommon.h"
 #include "VideoCommon/AsyncRequests.h"
 #include "VideoCommon/VideoBackendBase.h"
+#include "VideoCommon/SourceDump.h"
 #include "VideoCommon/VideoConfig.h"
 #include "VideoCommon/Resources/CustomResourceManager.h"
 #include "VideoCommon/Fifo.h"
@@ -96,6 +97,8 @@ static void ConfigureAot()
 // VideoCommon/SourceDump.h's indices, TLUTs and usage. Unset, nothing changes.
 static void ConfigureTextureDump()
 {
+  if (const char* fx = getenv("DOLPHIN_DUMP_TEXTURES_FIXTURE"); fx && *fx)
+    VideoCommon::SourceDump::WriteFixture(fx);
   const char* dir = getenv("DOLPHIN_DUMP_TEXTURES");
   if (!dir || !*dir)
     return;
