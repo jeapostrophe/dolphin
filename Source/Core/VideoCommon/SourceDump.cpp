@@ -92,14 +92,19 @@ bool OnCreate(const TextureInfo& info, const std::string& name, u32 levels)
 {
   ReadEnv();
   const u32 begin = info.GetRawAddress(), end = begin + info.GetTextureSize();
-  for (const auto& [range, frame] : s_copies)
-  {
-    if (begin < range.second && range.first < end && s_frame - frame <= kCopyFrames)
-      return false;
-  }
   const std::string dir = DumpDir();
   if (!File::IsDirectory(dir))
     File::CreateFullPath(dir);
+  for (const auto& [range, frame] : s_copies)
+  {
+    if (begin < range.second && range.first < end && s_frame - frame <= kCopyFrames)
+    {
+      File::IOFile skipped(dir + "skipped.tsv", "ab");
+      skipped.WriteString(fmt::format("{}\t{:#010x}\t{:#010x}\t{:#010x}\t{}\n", name, begin,
+                                      range.first, range.second, s_frame - frame));
+      return false;
+    }
+  }
 
   const TextureFormat format = info.GetTextureFormat();
   std::string idx_name = "-";

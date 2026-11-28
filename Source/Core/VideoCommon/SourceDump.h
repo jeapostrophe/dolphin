@@ -13,7 +13,8 @@
 //                                            name, width, height, TextureFormat, .idx name, TLUT
 //                                            name, mip levels (- where none);
 // A texture read from memory an EFB or XFB copy wrote in the last 60 frames is the game's own
-// rendering, not its art: it is neither dumped nor counted (snp2 decodes two or three 608x456 copies a frame).
+// rendering, not its art: it is neither dumped nor counted, only listed in skipped.tsv (its name,
+// address, the copy's range and how many frames ago it was written) (snp2 decodes two or three 608x456 copies a frame).
 // and, when DOLPHIN_DUMP_TEXTURES_USAGE=<prefix> is set, per texture name the frames it was bound
 // in and its binds (<prefix>.counts.tsv, rewritten every 600 frames and at shutdown), and every
 // DOLPHIN_DUMP_TEXTURES_EVERY-th frame's bound names (<prefix>.frames.txt, default every 300).
