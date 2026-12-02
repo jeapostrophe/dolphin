@@ -1058,7 +1058,8 @@ void JitArm64::AotShutdown()
 }
 
 // emit: compile each distinct logged block from its logged words, check it against the shape
-// run's, write the image, and exit (0, or 3 when a block differs or holds a host address).
+// run's, copy it into the image, free its space, and at the end write the image and exit (0, or 3
+// when a block differs or holds a host address).
 void JitArm64::AotEmit()
 {
   const Settings& cfg = GetSettings();
@@ -1247,6 +1248,10 @@ void JitArm64::AotEmit()
     meta_blocks.insert(meta_blocks.end(), r.ops.begin(), r.ops.end());
     meta_blocks.insert(meta_blocks.end(), r.hooks.begin(), r.hooks.end());
     meta_blocks.insert(meta_blocks.end(), r.facts.begin(), r.facts.end());
+    // Copied out, so its space is free for the next record: an image holds any number of blocks,
+    // never only what fits the code regions at once (the code is a function of the record alone,
+    // never of where it is compiled, or no image would match its shape run)
+    EraseSingleBlock(*b);
   }
   m_ppc_state.feature_flags = static_cast<CPUEmuFeatureFlags>(saved_ff);
 

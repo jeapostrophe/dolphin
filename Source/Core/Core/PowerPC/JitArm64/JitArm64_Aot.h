@@ -15,8 +15,9 @@
 // - shape: the JIT, emitting AOT-shaped code (below) from its usual MAP_JIT cache, logging each
 //   block it compiles: its key, the guest words its compile read, its facts, its code's length
 //   and hash, and each link slot as it is assigned;
-// - emit: re-compiles each logged block from its logged words into plain memory, checks each is
-//   byte for byte the code the shape run compiled, writes <image>.code and <image>.meta, and exits;
+// - emit: re-compiles each logged block from its logged words into plain memory, one at a time (so
+//   a log of any size, never only what the code regions hold), checks each is byte for byte the
+//   code the shape run compiled, writes <image>.code and <image>.meta, and exits;
 // - load: maps no code cache; the shared routines and the blocks come from the image's dylib, a
 //   block installed where the JIT would have compiled it once its words and facts are checked; a
 //   miss stops;
