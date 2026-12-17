@@ -326,6 +326,7 @@ protected:
   bool BatchesDcbxLoop(const PPCAnalyst::CodeOp* ops, bool can_merge) const override;
   bool SkipsNextOp(const PPCAnalyst::CodeOp* ops, bool can_merge) const override;
   bool CompilesFloatOp(const PPCAnalyst::CodeOp& op) const override;
+  int CompareFieldOf(const PPCAnalyst::CodeOp& op) const override;
   bool DcbxFallsBack() const;
   // The handler this JIT's tables give `inst`.
   static Instruction OpHandler(UGeckoInstruction inst);

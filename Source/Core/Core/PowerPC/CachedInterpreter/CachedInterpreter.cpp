@@ -222,6 +222,18 @@ s32 CachedInterpreter::InterpretKeepingFPSCR(PowerPC::PowerPCState& ppc_state,
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
+// An integer compare or record form JitArm64 compiles itself (JitTiming::CompareFieldOf): its
+// field's SO bit is its LT bit.
+s32 CachedInterpreter::InterpretWithCompareSO(PowerPC::PowerPCState& ppc_state,
+                                              const InterpretWithCompareSOOperands& operands)
+{
+  operands.func(operands.interpreter, operands.inst);
+  u64& field = ppc_state.cr.fields[operands.field];
+  constexpr u64 lt = 1ULL << PowerPC::CR_EMU_LT_BIT, so = 1ULL << PowerPC::CR_EMU_SO_BIT;
+  field = (field & lt) ? (field | so) : (field & ~so);
+  return sizeof(AnyCallback) + sizeof(operands);
+}
+
 template <bool write_pc>
 s32 CachedInterpreter::InterpretAndCheckExceptions(
     PowerPC::PowerPCState& ppc_state, const InterpretAndCheckExceptionsOperands& operands)
@@ -492,6 +504,13 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                  m_jit_timing->CompilesFloatOp(op))
         {
           Write(InterpretKeepingFPSCR, operands);
+        }
+        else if (const int field = m_jit_timing && !op.canEndBlock ?
+                                       m_jit_timing->CompareFieldOf(op) :
+                                       -1;
+                 field >= 0)
+        {
+          Write(InterpretWithCompareSO, {operands, static_cast<u32>(field)});
         }
         else
         {

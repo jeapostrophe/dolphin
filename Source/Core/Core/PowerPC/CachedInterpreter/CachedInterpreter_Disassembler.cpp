@@ -98,6 +98,14 @@ s32 CachedInterpreter::InterpretKeepingFPSCR(std::ostream& stream,
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
+s32 CachedInterpreter::InterpretWithCompareSO(std::ostream& stream,
+                                              const InterpretWithCompareSOOperands& operands)
+{
+  fmt::println(stream, "InterpretWithCompareSO(current_pc=0x{:08x}, inst=0x{:08x}, field={})",
+               operands.current_pc, operands.inst.hex, operands.field);
+  return sizeof(AnyCallback) + sizeof(operands);
+}
+
 s32 CachedInterpreter::DcbxLoop(std::ostream& stream, const DcbxLoopOperands& operands)
 {
   fmt::println(stream, "DcbxLoop(current_pc=0x{:08x}, inst=0x{:08x}, rb={}, cycles_per_loop={})",
@@ -150,6 +158,7 @@ std::size_t CachedInterpreter::Disassemble(const JitBlock& block, std::ostream& 
       LOOKUP_KV(CachedInterpreter::EndBlockCheckExceptions<false>),
       LOOKUP_KV(CachedInterpreter::EndBlockCheckExceptions<true>),
       LOOKUP_KV(CachedInterpreter::InterpretKeepingFPSCR),
+      LOOKUP_KV(CachedInterpreter::InterpretWithCompareSO),
       LOOKUP_KV(CachedInterpreter::DcbxLoop),
   });
 

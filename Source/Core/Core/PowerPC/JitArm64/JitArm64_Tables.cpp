@@ -547,6 +547,24 @@ bool JitArm64::CompilesFloatOp(const PPCAnalyst::CodeOp& op) const
   return !jo.fp_exceptions && !(jo.div_by_zero_exceptions && (flags & FL_FLOAT_DIV));
 }
 
+// cmp, cmpi, cmpl and cmpli store their operands' 64-bit difference in the field, and a record
+// form (ComputeRC0) its sign-extended result: in either, the encoding's SO bit is set exactly when
+// LT is. An overflow form (FL_SET_OE) falls back in every handler (FALLBACK_IF(inst.OE)).
+int JitArm64::CompareFieldOf(const PPCAnalyst::CodeOp& op) const
+{
+  const u64 flags = op.opinfo->flags;
+  if (op.opinfo->type != OpType::Integer || (flags & FL_SET_OE) || bJITOff || bJITIntegerOff ||
+      OpHandler(op.inst) == &JitArm64::FallBackToInterpreter)
+  {
+    return -1;
+  }
+  if (flags & FL_SET_CRn)
+    return static_cast<int>(op.inst.CRFD);
+  if ((flags & FL_SET_CR0) || ((flags & FL_RC_BIT) && op.inst.Rc))
+    return 0;
+  return -1;
+}
+
 void JitArm64::CompileInstruction(PPCAnalyst::CodeOp& op)
 {
   (this->*s_dyna_op_table[op.inst.OPCD])(op.inst);

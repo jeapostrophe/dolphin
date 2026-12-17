@@ -100,6 +100,7 @@ private:
   struct EndBlockIfBranchedOperands;
   struct EndBlockCheckExceptionsOperands;
   struct DcbxLoopOperands;
+  struct InterpretWithCompareSOOperands;
 
   static s32 StartProfiledBlock(PowerPC::PowerPCState& ppc_state,
                                 const StartProfiledBlockOperands& operands);
@@ -143,6 +144,10 @@ private:
   static s32 InterpretKeepingFPSCR(PowerPC::PowerPCState& ppc_state,
                                    const InterpretOperands& operands);
   static s32 InterpretKeepingFPSCR(std::ostream& stream, const InterpretOperands& operands);
+  static s32 InterpretWithCompareSO(PowerPC::PowerPCState& ppc_state,
+                                    const InterpretWithCompareSOOperands& operands);
+  static s32 InterpretWithCompareSO(std::ostream& stream,
+                                    const InterpretWithCompareSOOperands& operands);
   static s32 DcbxLoop(PowerPC::PowerPCState& ppc_state, const DcbxLoopOperands& operands);
   static s32 DcbxLoop(std::ostream& stream, const DcbxLoopOperands& operands);
 
@@ -217,6 +222,12 @@ struct CachedInterpreter::EndBlockCheckExceptionsOperands
 {
   PowerPC::PowerPCManager& power_pc;
   u32 next_pc;  // 0: none (the block's last op), else the op the block goes on to unbranched
+  u32 : 32;
+};
+
+struct CachedInterpreter::InterpretWithCompareSOOperands : CachedInterpreter::InterpretOperands
+{
+  u32 field;
   u32 : 32;
 };
 

@@ -36,6 +36,10 @@ public:
   // interpreter: its code then changes nothing of FPSCR but FPRF, where Interpreter's also sets
   // the exception, FR and FI bits.
   virtual bool CompilesFloatOp(const PPCAnalyst::CodeOp& op) const = 0;
+  // The CR field (0 to 7) that `op`, an integer compare or record form the JIT compiles itself,
+  // leaves with its SO bit equal to its LT bit (JitArm64 stores the 64-bit difference or the
+  // sign-extended result, never XER.SO, which Interpreter's copy); -1 for every other op.
+  virtual int CompareFieldOf(const PPCAnalyst::CodeOp& op) const = 0;
 
 protected:
   ~JitTiming() = default;
