@@ -48,6 +48,13 @@ if(ANDROID)
   set(CURL_CA_PATH "/system/etc/security/cacerts" CACHE STRING "")
 endif()
 
+# The macOS 27 and iOS 27 SDKs declare pipe2, introduced in 27.0, so curl's link-time
+# check_function_exists finds it and socketpair.c calls it unguarded, which our deployment
+# targets (macOS 11, iOS 14) refuse. curl's own Apple prefill (CMake/unix-cache.cmake) says 0.
+if(APPLE)
+  set(HAVE_PIPE2 0)
+endif()
+
 add_subdirectory(curl)
 
 if(UNIX AND NOT MBEDTLS_FOUND)
