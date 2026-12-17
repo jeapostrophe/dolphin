@@ -20,4 +20,10 @@ void LoadSIMDState()
 void LoadDefaultSIMDState()
 {
 }
+
+ScopedSIMDState::ScopedSIMDState() : m_state(0)
+{
+}
+
+ScopedSIMDState::~ScopedSIMDState() = default;
 }  // namespace Common::FPU

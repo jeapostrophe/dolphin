@@ -87,4 +87,13 @@ void LoadDefaultSIMDState()
   SetFPCR(default_fpcr);
 }
 
+ScopedSIMDState::ScopedSIMDState() : m_state(GetFPCR())
+{
+}
+
+ScopedSIMDState::~ScopedSIMDState()
+{
+  SetFPCR(m_state);
+}
+
 }  // namespace Common::FPU

@@ -12,6 +12,7 @@
 #include "Common/Event.h"
 #include "Common/IniFile.h"
 #include "Common/FileUtil.h"
+#include "Common/FPURoundMode.h"
 #include "Common/GL/GLContext.h"
 #include "Common/Logging/LogManager.h"
 #include "Common/Thread.h"
@@ -37,6 +38,7 @@
 #include "Core/PowerPC/JitArm64/JitArm64_Aot.h"
 #endif
 #include "Core/State.h"
+#include "Core/PowerPC/PowerPC.h"
 #include "Core/System.h"
 #include "DolphinLibretro/Audio.h"
 #include "DolphinLibretro/Input.h"
@@ -229,6 +231,11 @@ void retro_reset(void)
 
 void retro_run(void)
 {
+  // With the CPU on this thread (single core), the guest's SIMD state (its rounding mode, and
+  // FPCR.AH and FZ for its non-IEEE mode) is set where its code runs, below, and the frontend has
+  // its own back when this returns; so do retro_serialize and retro_unserialize, whose state
+  // load sets the guest's.
+  const Common::FPU::ScopedSIMDState frontend_simd_state;
   Libretro::Input::InitSensors();
   Libretro::Options::CheckForUpdatedVariables();
   Libretro::FrameTiming::CheckForFastForwarding();
@@ -515,7 +522,9 @@ void retro_run(void)
   }
   else
   {
+    PowerPC::RoundingModeUpdated(system.GetPPCState());
     system.GetCPU().RunSingleFrame();
+    Common::FPU::LoadDefaultSIMDState();
   }
 
   RETRO_PERFORMANCE_STOP(dolphin_main_func);
@@ -556,6 +565,7 @@ size_t retro_serialize_size(void)
 
 bool retro_serialize(void* data, size_t size)
 {
+  const Common::FPU::ScopedSIMDState frontend_simd_state;
   Core::System& system = Core::System::GetInstance();
   AsyncRequests* ar = AsyncRequests::GetInstance();
 
@@ -582,6 +592,7 @@ bool retro_serialize(void* data, size_t size)
 
 bool retro_unserialize(const void* data, size_t size)
 {
+  const Common::FPU::ScopedSIMDState frontend_simd_state;
   Core::System& system = Core::System::GetInstance();
   AsyncRequests* ar = AsyncRequests::GetInstance();
 

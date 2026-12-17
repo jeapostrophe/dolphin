@@ -46,4 +46,13 @@ void LoadDefaultSIMDState()
 {
   _mm_setcsr(default_sse_state);
 }
+
+ScopedSIMDState::ScopedSIMDState() : m_state(_mm_getcsr())
+{
+}
+
+ScopedSIMDState::~ScopedSIMDState()
+{
+  _mm_setcsr(static_cast<u32>(m_state));
+}
 }  // namespace Common::FPU
