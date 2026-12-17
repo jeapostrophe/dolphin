@@ -59,7 +59,7 @@ public:
   const CommonAsmRoutinesBase* GetAsmRoutines() override { return nullptr; }
 
   // JitArm64's AOT interp runs the blocks its image lacks here, charged as JitArm64 charges them
-  // (retro-trainer HH-34): blocks formed with the JIT's analyzer options, a block that goes on past
+  // and leaving the state its code leaves (retro-trainer HH-34, RT-123; JitTiming.h): blocks formed with the JIT's analyzer options, a block that goes on past
   // a branch (a followed one, or a conditional one not taken) ending only where JitArm64's would,
   // and the exits, dcbx loops and skipped dcbsts `timing` says (JitTiming.h says what it leaves
   // to the AOT form keeping alike). Set before Init.

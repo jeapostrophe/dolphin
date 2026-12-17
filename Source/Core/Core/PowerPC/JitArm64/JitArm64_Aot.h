@@ -21,12 +21,14 @@
 // - load: maps no code cache; the shared routines and the blocks come from the image's dylib, a
 //   block installed where the JIT would have compiled it once its words and facts are checked; a
 //   miss stops;
-// - interp: load, with a miss run by the Cached Interpreter, charged as the JIT charges
-//   (CachedInterpreter::JitTiming; the gather pipe written through MMIO by both, the form keeping
-//   that optimization off). It does not leave the guest state the image's code would: the
-//   interpreter sets FPSCR's XX, FI and FX where JitArm64 does not, and JitArm64's compares leave
-//   junk in CR's SO bits where the interpreter copies XER.SO, so a run's results depend on which
-//   blocks its image holds.
+// - interp: load, with a miss run by the Cached Interpreter, charged as the JIT charges and
+//   leaving the guest state the image's code would (JitTiming.h; the gather pipe written through
+//   MMIO by both, the form keeping that optimization off), so a run's results do not depend on
+//   which blocks its image holds: FPSCR's exception, FR and FI bits untouched by a float op the
+//   JIT compiles, a compare's or record form's SO bit equal to its LT, and psq_st's float
+//   rounded, each as JitArm64's code has it. Measured on Sin & Punishment: Star Successor
+//   (retro-trainer PLAN RT-123): 1600 frames all interpreted, RAM and pictures equal to shape's
+//   on every frame.
 //
 // AOT-shaped code: every host address through PowerPCState::aot_imports (Arm64Gen's
 // AotImportResolver: pointers, calls, branches to the routines); no far code (it is emitted inline
