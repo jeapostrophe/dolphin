@@ -144,6 +144,13 @@ void JitArm64::psq_lXX(UGeckoInstruction inst)
   }
 }
 
+// psq_stXX's FCVT and FCVTN, unless it falls back (JITDISABLE; its other fallback needs fastmem,
+// which the AOT form, the one user of this, has off).
+bool JitArm64::RoundsPairedFloatStores() const
+{
+  return !bJITOff && !bJITLoadStorePairedOff;
+}
+
 void JitArm64::psq_stXX(UGeckoInstruction inst)
 {
   INSTRUCTION_START

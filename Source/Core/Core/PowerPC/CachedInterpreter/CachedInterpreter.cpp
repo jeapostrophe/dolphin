@@ -46,6 +46,7 @@ void CachedInterpreter::Init()
     analyzer.SetOption(PPCAnalyst::PPCAnalyzer::OPTION_CONDITIONAL_CONTINUE);
     analyzer.SetOption(PPCAnalyst::PPCAnalyzer::OPTION_CARRY_MERGE);
     analyzer.SetOption(PPCAnalyst::PPCAnalyzer::OPTION_BRANCH_FOLLOW);
+    m_system.GetInterpreter().SetPairedFloatStoreRounds(m_jit_timing->RoundsPairedFloatStores());
   }
 
   m_block_cache.Init();
@@ -57,6 +58,8 @@ void CachedInterpreter::Init()
 
 void CachedInterpreter::Shutdown()
 {
+  if (m_jit_timing)
+    m_system.GetInterpreter().SetPairedFloatStoreRounds(false);
   m_block_cache.Shutdown();
 }
 

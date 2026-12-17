@@ -294,6 +294,10 @@ public:
 
   static u32 Helper_Carry(u32 value1, u32 value2);
 
+  // psq_st of a float converts as JitArm64's does (Interpreter_LoadStorePaired.cpp): for the
+  // Cached Interpreter that runs JitArm64's AOT misses (JitTiming::RoundsPairedFloatStores).
+  void SetPairedFloatStoreRounds(bool rounds) { m_paired_float_store_rounds = rounds; }
+
 private:
   void CheckExceptions();
 
@@ -325,5 +329,6 @@ private:
   UGeckoInstruction m_prev_inst{};
   u32 m_last_pc = 0;
   bool m_end_block = false;
+  bool m_paired_float_store_rounds = false;
   bool m_start_trace = false;
 };

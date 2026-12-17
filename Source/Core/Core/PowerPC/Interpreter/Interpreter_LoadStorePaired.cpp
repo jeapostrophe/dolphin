@@ -141,8 +141,11 @@ void QuantizeAndStore(PowerPC::MMU& mmu, double ps0, double ps1, u32 addr, u32 i
   }
 }
 
+// `rounds` (Interpreter::SetPairedFloatStoreRounds): a float store converts the register as
+// JitArm64's psq_st does where it does not know it to hold singles, by FCVT under the rounding
+// mode, where the hardware (ConvertToSingleFTZ) truncates.
 static void Helper_Quantize(PowerPC::MMU& mmu, const PowerPC::PowerPCState* ppcs, u32 addr,
-                            u32 instI, u32 instRS, u32 instW)
+                            u32 instI, u32 instRS, u32 instW, bool rounds)
 {
   const UGQR gqr(ppcs->spr[SPR_GQR0 + instI]);
   const EQuantizeType st_type = gqr.st_type;
@@ -156,7 +159,8 @@ static void Helper_Quantize(PowerPC::MMU& mmu, const PowerPC::PowerPCState* ppcs
   case QUANTIZE_FLOAT:
   {
     const u64 integral_ps0 = std::bit_cast<u64>(ps0);
-    const u32 conv_ps0 = ConvertToSingleFTZ(integral_ps0);
+    const u32 conv_ps0 = rounds ? std::bit_cast<u32>(static_cast<float>(ps0)) :
+                                  ConvertToSingleFTZ(integral_ps0);
 
     if (instW != 0)
     {
@@ -165,7 +169,8 @@ static void Helper_Quantize(PowerPC::MMU& mmu, const PowerPC::PowerPCState* ppcs
     else
     {
       const u64 integral_ps1 = std::bit_cast<u64>(ps1);
-      const u32 conv_ps1 = ConvertToSingleFTZ(integral_ps1);
+      const u32 conv_ps1 = rounds ? std::bit_cast<u32>(static_cast<float>(ps1)) :
+                                    ConvertToSingleFTZ(integral_ps1);
 
       WritePair<u32>(mmu, conv_ps0, conv_ps1, addr);
     }
@@ -321,7 +326,8 @@ void Interpreter::psq_st(Interpreter& interpreter, UGeckoInstruction inst)
   }
 
   const u32 EA = inst.RA ? (ppc_state.gpr[inst.RA] + u32(inst.SIMM_12)) : u32(inst.SIMM_12);
-  Helper_Quantize(interpreter.m_mmu, &ppc_state, EA, inst.I, inst.RS, inst.W);
+  Helper_Quantize(interpreter.m_mmu, &ppc_state, EA, inst.I, inst.RS, inst.W,
+                  interpreter.m_paired_float_store_rounds);
 }
 
 void Interpreter::psq_stu(Interpreter& interpreter, UGeckoInstruction inst)
@@ -334,7 +340,8 @@ void Interpreter::psq_stu(Interpreter& interpreter, UGeckoInstruction inst)
   }
 
   const u32 EA = ppc_state.gpr[inst.RA] + u32(inst.SIMM_12);
-  Helper_Quantize(interpreter.m_mmu, &ppc_state, EA, inst.I, inst.RS, inst.W);
+  Helper_Quantize(interpreter.m_mmu, &ppc_state, EA, inst.I, inst.RS, inst.W,
+                  interpreter.m_paired_float_store_rounds);
 
   if ((ppc_state.Exceptions & EXCEPTION_DSI) != 0)
   {
@@ -357,7 +364,8 @@ void Interpreter::psq_stx(Interpreter& interpreter, UGeckoInstruction inst)
   auto& ppc_state = interpreter.m_ppc_state;
   const u32 EA =
       inst.RA ? (ppc_state.gpr[inst.RA] + ppc_state.gpr[inst.RB]) : ppc_state.gpr[inst.RB];
-  Helper_Quantize(interpreter.m_mmu, &ppc_state, EA, inst.Ix, inst.RS, inst.Wx);
+  Helper_Quantize(interpreter.m_mmu, &ppc_state, EA, inst.Ix, inst.RS, inst.Wx,
+                  interpreter.m_paired_float_store_rounds);
 }
 
 void Interpreter::psq_lux(Interpreter& interpreter, UGeckoInstruction inst)
@@ -378,7 +386,8 @@ void Interpreter::psq_stux(Interpreter& interpreter, UGeckoInstruction inst)
 {
   auto& ppc_state = interpreter.m_ppc_state;
   const u32 EA = ppc_state.gpr[inst.RA] + ppc_state.gpr[inst.RB];
-  Helper_Quantize(interpreter.m_mmu, &ppc_state, EA, inst.Ix, inst.RS, inst.Wx);
+  Helper_Quantize(interpreter.m_mmu, &ppc_state, EA, inst.Ix, inst.RS, inst.Wx,
+                  interpreter.m_paired_float_store_rounds);
 
   if ((ppc_state.Exceptions & EXCEPTION_DSI) != 0)
   {
