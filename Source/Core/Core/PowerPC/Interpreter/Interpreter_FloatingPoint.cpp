@@ -274,7 +274,10 @@ void Interpreter::fabsx(Interpreter& interpreter, UGeckoInstruction inst)
 void Interpreter::fnabsx(Interpreter& interpreter, UGeckoInstruction inst)
 {
   auto& ppc_state = interpreter.m_ppc_state;
-  ppc_state.ps[inst.FD].SetPS0(ppc_state.ps[inst.FB].PS0AsU64() | (UINT64_C(1) << 63));
+  if (interpreter.m_sign_ops_by_host_instruction && !inst.Rc)
+    ppc_state.ps[inst.FD].SetPS0(-fabs(ppc_state.ps[inst.FB].PS0AsDouble()));
+  else
+    ppc_state.ps[inst.FD].SetPS0(ppc_state.ps[inst.FB].PS0AsU64() | (UINT64_C(1) << 63));
 
   // This is a binary instruction. Does not alter FPSCR
   if (inst.Rc)
@@ -284,7 +287,10 @@ void Interpreter::fnabsx(Interpreter& interpreter, UGeckoInstruction inst)
 void Interpreter::fnegx(Interpreter& interpreter, UGeckoInstruction inst)
 {
   auto& ppc_state = interpreter.m_ppc_state;
-  ppc_state.ps[inst.FD].SetPS0(ppc_state.ps[inst.FB].PS0AsU64() ^ (UINT64_C(1) << 63));
+  if (interpreter.m_sign_ops_by_host_instruction && !inst.Rc)
+    ppc_state.ps[inst.FD].SetPS0(-ppc_state.ps[inst.FB].PS0AsDouble());
+  else
+    ppc_state.ps[inst.FD].SetPS0(ppc_state.ps[inst.FB].PS0AsU64() ^ (UINT64_C(1) << 63));
 
   // This is a binary instruction. Does not alter FPSCR
   if (inst.Rc)

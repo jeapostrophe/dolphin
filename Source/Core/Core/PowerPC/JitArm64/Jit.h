@@ -328,6 +328,7 @@ protected:
   bool CompilesFloatOp(const PPCAnalyst::CodeOp& op) const override;
   int CompareFieldOf(const PPCAnalyst::CodeOp& op) const override;
   bool RoundsPairedFloatStores() const override;
+  bool SignOpsByHostInstruction() const override;
   bool DcbxFallsBack() const;
   // The handler this JIT's tables give `inst`.
   static Instruction OpHandler(UGeckoInstruction inst);

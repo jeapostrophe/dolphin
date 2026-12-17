@@ -1409,8 +1409,9 @@ void JitArm64::AotEmit()
   {
     fprintf(stderr,
             "JitArm64 AOT emit: from %s: %u blocks hold an op DOLPHIN_AOT_CHANGED names and "
-            "differ from its code; every other block is its code, byte for byte\n",
-            cfg.from.c_str(), changed);
+            "differ from its code%s\n",
+            cfg.from.c_str(), changed,
+            bad || cfg.corrupt ? "" : "; every other block is its code, byte for byte");
   }
   if (!bad || cfg.corrupt)
   {

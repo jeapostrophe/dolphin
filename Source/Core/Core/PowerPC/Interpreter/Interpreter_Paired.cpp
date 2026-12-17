@@ -29,8 +29,15 @@ void Interpreter::ps_neg(Interpreter& interpreter, UGeckoInstruction inst)
   auto& ppc_state = interpreter.m_ppc_state;
   const auto& b = ppc_state.ps[inst.FB];
 
-  ppc_state.ps[inst.FD].SetBoth(b.PS0AsU64() ^ (UINT64_C(1) << 63),
-                                b.PS1AsU64() ^ (UINT64_C(1) << 63));
+  if (interpreter.m_sign_ops_by_host_instruction && !inst.Rc)
+  {
+    ppc_state.ps[inst.FD].SetBoth(-b.PS0AsDouble(), -b.PS1AsDouble());
+  }
+  else
+  {
+    ppc_state.ps[inst.FD].SetBoth(b.PS0AsU64() ^ (UINT64_C(1) << 63),
+                                  b.PS1AsU64() ^ (UINT64_C(1) << 63));
+  }
 
   if (inst.Rc)
     ppc_state.UpdateCR1();
@@ -50,8 +57,15 @@ void Interpreter::ps_nabs(Interpreter& interpreter, UGeckoInstruction inst)
   auto& ppc_state = interpreter.m_ppc_state;
   const auto& b = ppc_state.ps[inst.FB];
 
-  ppc_state.ps[inst.FD].SetBoth(b.PS0AsU64() | (UINT64_C(1) << 63),
-                                b.PS1AsU64() | (UINT64_C(1) << 63));
+  if (interpreter.m_sign_ops_by_host_instruction && !inst.Rc)
+  {
+    ppc_state.ps[inst.FD].SetBoth(-fabs(b.PS0AsDouble()), -fabs(b.PS1AsDouble()));
+  }
+  else
+  {
+    ppc_state.ps[inst.FD].SetBoth(b.PS0AsU64() | (UINT64_C(1) << 63),
+                                  b.PS1AsU64() | (UINT64_C(1) << 63));
+  }
 
   if (inst.Rc)
     ppc_state.UpdateCR1();
@@ -62,8 +76,15 @@ void Interpreter::ps_abs(Interpreter& interpreter, UGeckoInstruction inst)
   auto& ppc_state = interpreter.m_ppc_state;
   const auto& b = ppc_state.ps[inst.FB];
 
-  ppc_state.ps[inst.FD].SetBoth(Common::MagnitudeBits(b.PS0AsU64()),
-                                Common::MagnitudeBits(b.PS1AsU64()));
+  if (interpreter.m_sign_ops_by_host_instruction && !inst.Rc)
+  {
+    ppc_state.ps[inst.FD].SetBoth(fabs(b.PS0AsDouble()), fabs(b.PS1AsDouble()));
+  }
+  else
+  {
+    ppc_state.ps[inst.FD].SetBoth(Common::MagnitudeBits(b.PS0AsU64()),
+                                  Common::MagnitudeBits(b.PS1AsU64()));
+  }
 
   if (inst.Rc)
     ppc_state.UpdateCR1();

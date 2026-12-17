@@ -47,6 +47,8 @@ void CachedInterpreter::Init()
     analyzer.SetOption(PPCAnalyst::PPCAnalyzer::OPTION_CARRY_MERGE);
     analyzer.SetOption(PPCAnalyst::PPCAnalyzer::OPTION_BRANCH_FOLLOW);
     m_system.GetInterpreter().SetPairedFloatStoreRounds(m_jit_timing->RoundsPairedFloatStores());
+    m_system.GetInterpreter().SetSignOpsByHostInstruction(
+        m_jit_timing->SignOpsByHostInstruction());
   }
 
   m_block_cache.Init();
@@ -59,7 +61,10 @@ void CachedInterpreter::Init()
 void CachedInterpreter::Shutdown()
 {
   if (m_jit_timing)
+  {
     m_system.GetInterpreter().SetPairedFloatStoreRounds(false);
+    m_system.GetInterpreter().SetSignOpsByHostInstruction(false);
+  }
   m_block_cache.Shutdown();
 }
 
@@ -478,9 +483,16 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
         js.firstFPInstructionFound = true;
       }
 
+      // A float op JitArm64 compiles itself, which checks for no exception of its own
+      const bool jit_compiles_float =
+          m_jit_timing && !op.canEndBlock &&
+          (op.opinfo->type == OpType::DoubleFP || op.opinfo->type == OpType::SingleFP ||
+           op.opinfo->type == OpType::PS) &&
+          m_jit_timing->CompilesFloatOp(op);
+
       // Instruction may cause a DSI Exception or Program Exception.
       if ((jo.memcheck && (op.opinfo->flags & FL_LOADSTORE) != 0) ||
-          (!op.canEndBlock && ShouldHandleFPExceptionForInstruction(&op)))
+          (!op.canEndBlock && !jit_compiles_float && ShouldHandleFPExceptionForInstruction(&op)))
       {
         const InterpretAndCheckExceptionsOperands operands = {
             {interpreter, Interpreter::GetInterpreterOp(op.inst), js.compilerPC, op.inst},
@@ -501,10 +513,7 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
                            static_cast<u32>(op.opinfo->num_cycles + next[0].opinfo->num_cycles +
                                             next[1].opinfo->num_cycles)});
         }
-        else if (m_jit_timing && !op.canEndBlock &&
-                 (op.opinfo->type == OpType::DoubleFP || op.opinfo->type == OpType::SingleFP ||
-                  op.opinfo->type == OpType::PS) &&
-                 m_jit_timing->CompilesFloatOp(op))
+        else if (jit_compiles_float)
         {
           Write(InterpretKeepingFPSCR, operands);
         }

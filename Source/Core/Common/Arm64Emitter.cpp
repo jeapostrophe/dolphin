@@ -3937,8 +3937,7 @@ void ARM64FloatEmitter::ORR_BIC(u8 size, ARM64Reg Rd, u8 imm, u8 shift, u8 op)
     ASSERT_MSG(DYNA_REC, shift == 0 || shift == 8, "size16 only supports shift of 0 or 8! {}",
                shift);
 
-    // The 16-bit variant is cmode 10x1; 0xx1 is the 32-bit one, whose immediate lands in each
-    // 32-bit element's low bits (JitArm64::fctiwx's 0xFFF8 mask came out 0xFFFF).
+    // The 16-bit variant is cmode 10x1 (0xx1 is the 32-bit one)
     cmode |= 8;
     if (shift == 8)
       cmode |= 2;

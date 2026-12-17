@@ -101,13 +101,14 @@ struct BaseAndDec
 extern const std::array<BaseAndDec, 32> frsqrte_expected;
 extern const std::array<BaseAndDec, 32> fres_expected;
 
-// PowerPC approximation algorithms
 // A double's bits without the sign, and a magnitude under another double's sign, by integer
-// operations on masks read from memory. Not std::fabs, std::copysign or a literal mask where a
-// guest instruction's result depends on it: the compiler builds 0x7FFF'FFFF'FFFF'FFFF in a vector
-// register as FNEG of all-ones, and while FPCR.AH is set (FEAT_AFP) FNEG and FABS leave a NaN's
-// sign alone, so there that mask is all-ones and the fabs or copysign does nothing. AH is set on
-// the CPU thread while the guest is in non-IEEE mode (Common::FPU::SetSIMDMode).
+// operations on masks read from memory. For code on the CPU thread, in place of std::copysign,
+// an integer AND with a literal 0x7FFF'FFFF'FFFF'FFFF, and std::abs or fabs of several doubles at
+// once: the compiler builds that mask in a vector register as FNEG of all-ones, and while FPCR.AH
+// is set (FEAT_AFP) FNEG and FABS leave a NaN's sign alone, so there the mask is all-ones and the
+// abs or copysign does nothing. AH is set on the CPU thread while the guest is in non-IEEE mode
+// (Common::FPU::SetSIMDMode). (One fabs or negation compiles to the FABS or FNEG instruction
+// itself, which is wrong there only for a NaN's sign: JitArm64's fp_logic emits the same.)
 extern const volatile u64 DOUBLE_MAGNITUDE_MASK;
 inline u64 MagnitudeBits(u64 bits)
 {
@@ -146,6 +147,7 @@ inline double CopySign(float magnitude, double sign)
   return CopySign(static_cast<double>(magnitude), sign);
 }
 
+// PowerPC approximation algorithms
 double ApproximateReciprocalSquareRoot(double val);
 double ApproximateReciprocal(double val);
 

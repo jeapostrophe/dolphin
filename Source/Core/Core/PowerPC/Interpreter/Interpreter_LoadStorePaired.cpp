@@ -141,9 +141,21 @@ void QuantizeAndStore(PowerPC::MMU& mmu, double ps0, double ps1, u32 addr, u32 i
   }
 }
 
-// `rounds` (Interpreter::SetPairedFloatStoreRounds): a float store converts the register as
-// JitArm64's psq_st does where it does not know it to hold singles, by FCVT under the rounding
-// mode, where the hardware (ConvertToSingleFTZ) truncates.
+// The single a float store writes for `value`. With `rounds`
+// (Interpreter::SetPairedFloatStoreRounds), as JitArm64's psq_stXX has it: a register it holds as
+// singles is stored bit for bit, which a double that is exactly a single's (a signalling NaN or a
+// denormal too) is taken for here; any other is one it converts by FCVT, under the rounding mode.
+// What this cannot tell is a single-valued NaN or denormal in a register JitArm64 holds as
+// doubles, which its FCVT quiets or flushes. Without `rounds`, the hardware's truncation.
+static u32 FloatStoreBits(double value, bool rounds)
+{
+  const u64 bits = std::bit_cast<u64>(value);
+  if (!rounds)
+    return ConvertToSingleFTZ(bits);
+  const u32 exact = ConvertToSingle(bits);
+  return ConvertToDouble(exact) == bits ? exact : std::bit_cast<u32>(static_cast<float>(value));
+}
+
 static void Helper_Quantize(PowerPC::MMU& mmu, const PowerPC::PowerPCState* ppcs, u32 addr,
                             u32 instI, u32 instRS, u32 instW, bool rounds)
 {
@@ -158,9 +170,7 @@ static void Helper_Quantize(PowerPC::MMU& mmu, const PowerPC::PowerPCState* ppcs
   {
   case QUANTIZE_FLOAT:
   {
-    const u64 integral_ps0 = std::bit_cast<u64>(ps0);
-    const u32 conv_ps0 = rounds ? std::bit_cast<u32>(static_cast<float>(ps0)) :
-                                  ConvertToSingleFTZ(integral_ps0);
+    const u32 conv_ps0 = FloatStoreBits(ps0, rounds);
 
     if (instW != 0)
     {
@@ -168,9 +178,7 @@ static void Helper_Quantize(PowerPC::MMU& mmu, const PowerPC::PowerPCState* ppcs
     }
     else
     {
-      const u64 integral_ps1 = std::bit_cast<u64>(ps1);
-      const u32 conv_ps1 = rounds ? std::bit_cast<u32>(static_cast<float>(ps1)) :
-                                    ConvertToSingleFTZ(integral_ps1);
+      const u32 conv_ps1 = FloatStoreBits(ps1, rounds);
 
       WritePair<u32>(mmu, conv_ps0, conv_ps1, addr);
     }

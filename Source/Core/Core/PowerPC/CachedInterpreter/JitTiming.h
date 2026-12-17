@@ -42,8 +42,11 @@ public:
   // sign-extended result, never XER.SO, which Interpreter's copy); -1 for every other op.
   virtual int CompareFieldOf(const PPCAnalyst::CodeOp& op) const = 0;
   // Whether the JIT compiles psq_st itself: a float store then converts a register it does not
-  // know to hold singles by FCVT, under the rounding mode, where Interpreter's truncates.
+  // hold as singles by FCVT, under the rounding mode, where Interpreter's truncates.
   virtual bool RoundsPairedFloatStores() const = 0;
+  // Whether the JIT compiles fabs, fneg, fnabs, ps_abs, ps_neg and ps_nabs (without the record
+  // bit) itself, as the host's FABS and FNEG, where Interpreter's change the sign bit.
+  virtual bool SignOpsByHostInstruction() const = 0;
 
 protected:
   ~JitTiming() = default;

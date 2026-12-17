@@ -85,6 +85,11 @@ static void ConfigureAot()
       settings.changed.emplace_back(mask, value);
       at += n + (changed[at + n] == ',');
     }
+    if (!settings.changed.empty() && settings.from.empty())
+    {
+      fprintf(stderr, "DOLPHIN_AOT_CHANGED is for an emit from an image (DOLPHIN_AOT_FROM)\n");
+      std::exit(2);
+    }
   }
   else
   {

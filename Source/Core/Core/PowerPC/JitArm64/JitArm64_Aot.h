@@ -30,10 +30,12 @@
 //   leaving the guest state the image's code would (JitTiming.h; the gather pipe written through
 //   MMIO by both, the form keeping that optimization off), so a run's results do not depend on
 //   which blocks its image holds: FPSCR's exception, FR and FI bits untouched by a float op the
-//   JIT compiles, a compare's or record form's SO bit equal to its LT, and psq_st's float
-//   rounded, each as JitArm64's code has it. Measured on Sin & Punishment: Star Successor
-//   (retro-trainer PLAN RT-123): 1600 frames all interpreted, RAM and pictures equal to shape's
-//   on every frame.
+//   JIT compiles, a compare's or record form's SO bit equal to its LT, psq_st's float rounded
+//   and a NaN's sign under fabs and fneg, each as JitArm64's code has it. Measured on Sin &
+//   Punishment: Star Successor (retro-trainer PLAN RT-123): 1600 frames all interpreted, RAM and
+//   pictures equal to shape's on every frame. Known to part still: a guest that enables FPSCR's
+//   VE or ZE (Interpreter withholds a result JitArm64 writes), and psq_st of a NaN or denormal
+//   from a register JitArm64 holds as doubles (Interpreter_LoadStorePaired.cpp).
 //
 // AOT-shaped code: every host address through PowerPCState::aot_imports (Arm64Gen's
 // AotImportResolver: pointers, calls, branches to the routines); no far code (it is emitted inline

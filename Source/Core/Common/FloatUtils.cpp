@@ -148,10 +148,10 @@ const std::array<BaseAndDec, 32> fres_expected = {{
     {0x041c00, 0x108}, {0x020c00, 0x106},
 }};
 
-// Used by fres and ps_res.
 const volatile u64 DOUBLE_MAGNITUDE_MASK = 0x7FFF'FFFF'FFFF'FFFFULL;
 const volatile u32 FLOAT_MAGNITUDE_MASK = 0x7FFF'FFFFU;
 
+// Used by fres and ps_res.
 double ApproximateReciprocal(double val)
 {
   s64 integral = std::bit_cast<s64>(val);

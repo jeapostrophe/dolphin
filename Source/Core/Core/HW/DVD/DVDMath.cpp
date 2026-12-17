@@ -123,8 +123,9 @@ double CalculateSeekTime(u64 offset_from, u64 offset_to)
     return distance * LONG_SEEK_VELOCITY_INVERSE + LONG_SEEK_CONSTANT;
 }
 
-// A non-negative angle within one turn of `max_angle`. Not fmod, which for a constant turn the
-// compiler inlines around a copysign, whose mask FPCR.AH spoils (Common/FloatUtils.h).
+// A non-negative angle's part within one turn of `max_angle`, to about a rounding of the
+// division. Not fmod, which for a constant turn the compiler inlines around a copysign, whose mask
+// FPCR.AH spoils (Common/FloatUtils.h).
 static double WrapAngle(double angle, double max_angle)
 {
   return angle - std::trunc(angle / max_angle) * max_angle;
@@ -152,7 +153,7 @@ double CalculateRotationalLatency(u64 offset, double time, bool wii_disc)
       WrapAngle(CalculatePhysicalDiscPosition(offset) / DVD_TRACK_PITCH * MAX_ANGLE, MAX_ANGLE);
   const double start_angle = WrapAngle(time * rotations_per_second * MAX_ANGLE, MAX_ANGLE);
 
-  // MAX_ANGLE is added so that the argument can't be negative
+  // MAX_ANGLE is added so that the argument isn't negative
   const double angle_diff = WrapAngle(target_angle + MAX_ANGLE - start_angle, MAX_ANGLE);
 
   const double result = angle_diff / MAX_ANGLE / rotations_per_second;

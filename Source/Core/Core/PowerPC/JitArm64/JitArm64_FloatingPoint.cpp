@@ -325,6 +325,12 @@ void JitArm64::fp_arith(UGeckoInstruction inst)
     fpr.Unlock(ARM64Reg::Q0, ARM64Reg::Q1, ARM64Reg::Q2);
 }
 
+// fp_logic's FABS and FNEG, unless it falls back (JITDISABLE; it also does on the record bit).
+bool JitArm64::SignOpsByHostInstruction() const
+{
+  return !bJITOff && !bJITFloatingPointOff;
+}
+
 void JitArm64::fp_logic(UGeckoInstruction inst)
 {
   INSTRUCTION_START
