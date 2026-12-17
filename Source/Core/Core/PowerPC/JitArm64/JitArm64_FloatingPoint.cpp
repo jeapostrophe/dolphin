@@ -626,46 +626,44 @@ void JitArm64::fctiwx(UGeckoInstruction inst)
 
   const ARM64Reg VB = fpr.R(b, single ? RegType::LowerPairSingle : RegType::LowerPair);
   const ARM64Reg VD = fpr.RW(d, RegType::LowerPair);
+  const auto src = single ? EncodeRegToSingle : EncodeRegToDouble;
 
-  // TODO: The upper 32 bits of the result are set to 0xfff80000, except for -0.0 where should be
-  // set to 0xfff80001 (TODO).
-
-  if (single)
-  {
-    const auto V0 = fpr.GetScopedReg();
-
-    if (is_fctiwzx)
-    {
-      m_float_emit.FCVTS(EncodeRegToSingle(VD), EncodeRegToSingle(VB), RoundingMode::Z);
-    }
-    else
-    {
-      m_float_emit.FRINTI(EncodeRegToSingle(VD), EncodeRegToSingle(VB));
-      m_float_emit.FCVTS(EncodeRegToSingle(VD), EncodeRegToSingle(VD), RoundingMode::Z);
-    }
-
-    // Generate 0xFFF8'0000'0000'0000ULL
-    m_float_emit.MOVI(64, EncodeRegToDouble(V0), 0xFFFF'0000'0000'0000ULL);
-    m_float_emit.BIC(16, EncodeRegToDouble(V0), 0x7);
-
-    m_float_emit.ORR(EncodeRegToDouble(VD), EncodeRegToDouble(VD), EncodeRegToDouble(V0));
-  }
-  else
+  // As Interpreter's ConvertToInteger gives it (its hardware tests): the integer, 0x80000000 for a
+  // NaN, under an upper word of 0xfff80000, or 0xfff80001 where a negative operand (-0.0 too)
+  // gave 0.
   {
     const auto WA = gpr.GetScopedReg();
+    const auto WB = gpr.GetScopedReg();
+    const auto WC = gpr.GetScopedReg();
+    const ARM64Reg XA = EncodeRegTo64(WA);
+    const ARM64Reg XB = EncodeRegTo64(WB);
+
+    // The operand's sign and whether it is a NaN, before VD (which may be VB) is written
+    if (single)
+      m_float_emit.FMOV(WB, EncodeRegToSingle(VB));
+    else
+      m_float_emit.FMOV(XB, EncodeRegToDouble(VB));
+    m_float_emit.FCMP(src(VB), src(VB));
+    CSET(WC, CC_VS);
 
     if (is_fctiwzx)
     {
-      m_float_emit.FCVTS(WA, EncodeRegToDouble(VB), RoundingMode::Z);
+      m_float_emit.FCVTS(WA, src(VB), RoundingMode::Z);
     }
     else
     {
-      m_float_emit.FRINTI(EncodeRegToDouble(VD), EncodeRegToDouble(VB));
-      m_float_emit.FCVTS(WA, EncodeRegToDouble(VD), RoundingMode::Z);
+      m_float_emit.FRINTI(src(VD), src(VB));
+      m_float_emit.FCVTS(WA, src(VD), RoundingMode::Z);
     }
 
-    ORR(EncodeRegTo64(WA), EncodeRegTo64(WA), LogicalImm(0xFFF8'0000'0000'0000ULL, GPRSize::B64));
-    m_float_emit.FMOV(EncodeRegToDouble(VD), EncodeRegTo64(WA));
+    // FCVTZS gives 0 for a NaN
+    ORR(WA, WA, WC, ArithOption(WC, ShiftType::LSL, 31));
+    LSR(XB, XB, single ? 31 : 63);
+    CMP(WA, 0);
+    CSEL(XB, XB, ARM64Reg::ZR, CC_EQ);
+    ORR(XA, XA, XB, ArithOption(XB, ShiftType::LSL, 32));
+    ORR(XA, XA, LogicalImm(0xFFF8'0000'0000'0000ULL, GPRSize::B64));
+    m_float_emit.FMOV(EncodeRegToDouble(VD), XA);
   }
 
   ASSERT_MSG(DYNA_REC, b == d || single == fpr.IsSingle(b, true),
