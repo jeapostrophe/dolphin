@@ -70,6 +70,21 @@ static void ConfigureAot()
     settings.log = env("DOLPHIN_AOT_LOG");
     settings.core_uuid = env("DOLPHIN_AOT_CORE_UUID");
     settings.corrupt = static_cast<u32>(strtoul(env("DOLPHIN_AOT_CORRUPT").c_str(), nullptr, 16));
+    settings.from = env("DOLPHIN_AOT_FROM");
+    const std::string changed = env("DOLPHIN_AOT_CHANGED");
+    for (size_t at = 0; at < changed.size();)
+    {
+      u32 mask, value;
+      int n = 0;
+      if (sscanf(changed.c_str() + at, "%x:%x%n", &mask, &value, &n) != 2 ||
+          (changed[at + n] != ',' && changed[at + n] != 0))
+      {
+        fprintf(stderr, "DOLPHIN_AOT_CHANGED=%s is not mask:value,... in hex\n", changed.c_str());
+        std::exit(2);
+      }
+      settings.changed.emplace_back(mask, value);
+      at += n + (changed[at + n] == ',');
+    }
   }
   else
   {
@@ -86,7 +101,7 @@ static void ConfigureAot()
   Config::SetBase(Config::MAIN_CPU_CORE, PowerPC::CPUCore::JITARM64);
   Config::SetBase(Config::GFX_VERTEX_LOADER_TYPE, VertexLoaderType::Software);
   // FPSCR's FPRF as the interpreter computes it, so a miss the Cached Interpreter runs leaves FPRF
-  // as the image's code would; the rest of FPSCR, and CR's SO bits, it does not (JitArm64_Aot.h)
+  // as the image's code would (the rest of what it leaves alike: JitArm64_Aot.h)
   Config::SetBase(Config::MAIN_FPRF, true);
 }
 #endif

@@ -18,6 +18,11 @@
 // - emit: re-compiles each logged block from its logged words into plain memory, one at a time (so
 //   a log of any size, never only what the code regions hold), checks each is byte for byte the
 //   code the shape run compiled, writes <image>.code and <image>.meta, and exits;
+//   with DOLPHIN_AOT_FROM, the records are an earlier image's of the same form and game (its
+//   meta holds every block's words, hooks, facts and links), so a change to the core that leaves
+//   the form alone needs no shape run: each block must re-compile to the code that image holds,
+//   which its own emit checked against its shape run, but for the blocks holding an op
+//   DOLPHIN_AOT_CHANGED names, whose code is meant to differ;
 // - load: maps no code cache; the shared routines and the blocks come from the image's dylib, a
 //   block installed where the JIT would have compiled it once its words and facts are checked; a
 //   miss stops;
@@ -44,6 +49,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "Common/Arm64Emitter.h"
@@ -69,6 +75,11 @@ struct Settings
                           // the image (the emitting build's own when empty)
   u32 corrupt = 0;  // DOLPHIN_AOT_CORRUPT (hex); emit: this block's code gets one instruction
                     // changed (a red receipt)
+  std::string from;  // DOLPHIN_AOT_FROM; emit: an earlier image's prefix (<from>.code and
+                     // <from>.meta), whose blocks and links are the records instead of a log's
+  // DOLPHIN_AOT_CHANGED ("mask:value,..." in hex); emit from an image: an op whose code this
+  // build compiles otherwise than the image's did ((word & mask) == value)
+  std::vector<std::pair<u32, u32>> changed;
 };
 
 // "shape", "emit", "load", "interp"; false for anything else.
