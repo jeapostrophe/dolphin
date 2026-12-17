@@ -10,6 +10,7 @@
 #include <fmt/format.h>
 #include <fmt/ranges.h>
 
+#include "Common/FloatUtils.h"
 #include "Common/MathUtil.h"
 #include "Common/Matrix.h"
 #include "Common/StringUtil.h"
@@ -32,7 +33,7 @@ std::optional<double> GetRayLineIntersection(Common::DVec2 ray, Common::DVec2 po
   const auto diff = point2 - point1;
 
   const auto dot = diff.Dot({-ray.y, ray.x});
-  if (std::abs(dot) < 0.00001)
+  if (Common::Abs(dot) < 0.00001)
   {
     // Both points are on top of each other.
     return std::nullopt;
@@ -55,7 +56,7 @@ double GetNearestNotch(double angle, double virtual_notch_angle)
   const auto closest_notch = std::round(angle / rounding) * rounding;
   const auto angle_diff =
       std::fmod(angle - closest_notch + MathUtil::PI, MathUtil::TAU) - MathUtil::PI;
-  return std::abs(angle_diff) < virtual_notch_angle / 2 ? closest_notch : angle;
+  return Common::Abs(angle_diff) < virtual_notch_angle / 2 ? closest_notch : angle;
 }
 
 Common::DVec2 GetPointFromAngleAndLength(double angle, double length)

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <optional>
 
+#include "Common/FloatUtils.h"
 #include "Common/MathUtil.h"
 #include "Core/Config/SYSCONFSettings.h"
 #include "Core/HW/WiimoteEmu/WiimoteEmu.h"
@@ -40,17 +41,17 @@ double CalculateStopDistance(double velocity, double acceleration, double max_je
   const auto d_0 = std::pow(a_0, 3) / (3 * j * j) + (a_0 * v_0) / j;
 
   // Velocity at zero acceleration.
-  const auto v_1 = v_0 + a_0 * std::abs(t_0) - std::copysign(j * t_0 * t_0 / 2, t_0);
+  const auto v_1 = v_0 + a_0 * Common::Abs(t_0) - Common::CopySign(j * t_0 * t_0 / 2, t_0);
 
   // Distance to complete stop.
-  const auto d_1 = std::copysign(std::pow(std::abs(v_1), 3.0 / 2), v_1) / std::sqrt(j);
+  const auto d_1 = Common::CopySign(std::pow(Common::Abs(v_1), 3.0 / 2), v_1) / std::sqrt(j);
 
   return (d_0 + d_1) * velocity_flip;
 }
 
 double CalculateStopDistance(double velocity, double max_accel)
 {
-  return velocity * velocity / (2 * std::copysign(max_accel, velocity));
+  return velocity * velocity / (2 * Common::CopySign(max_accel, velocity));
 }
 
 }  // namespace
@@ -67,7 +68,7 @@ Common::Quaternion ComplementaryFilter(const Common::Quaternion& gyroscope,
   const auto cos_angle = normalized_accel.Dot(gyro_vec);
 
   // If gyro to accel angle difference is between 0 and 180 degrees we make an adjustment.
-  const auto abs_cos_angle = std::abs(cos_angle);
+  const auto abs_cos_angle = Common::Abs(cos_angle);
   if (abs_cos_angle > 0 && abs_cos_angle < 1)
   {
     const auto axis = gyro_vec.Cross(normalized_accel).Normalized();
@@ -85,7 +86,7 @@ void EmulateShake(PositionalState* state, ControllerEmu::Shake* const shake_grou
   auto target_position = shake_group->GetState() * float(shake_group->GetIntensity() / 2);
   for (std::size_t i = 0; i != target_position.data.size(); ++i)
   {
-    if (state->velocity.data[i] * std::copysign(1.f, target_position.data[i]) < 0 ||
+    if (state->velocity.data[i] * Common::CopySign(1.f, target_position.data[i]) < 0 ||
         state->position.data[i] / target_position.data[i] > 0.5)
     {
       target_position.data[i] *= -1;
@@ -99,7 +100,7 @@ void EmulateShake(PositionalState* state, ControllerEmu::Shake* const shake_grou
   for (std::size_t i = 0; i != target_position.data.size(); ++i)
   {
     const auto half_distance =
-        std::max(std::abs(target_position.data[i]), std::abs(state->position.data[i]));
+        std::max(Common::Abs(target_position.data[i]), Common::Abs(state->position.data[i]));
 
     jerk.data[i] = half_distance / std::pow(travel_time / 2, 3);
   }
@@ -121,8 +122,8 @@ void EmulateTilt(RotationalState* state, ControllerEmu::Tilt* const tilt_group, 
   for (std::size_t i = 0; i != target_angle.data.size(); ++i)
   {
     auto& angle = state->angle.data[i];
-    if (std::abs(angle - target_angle.data[i]) > float(MathUtil::PI))
-      angle -= std::copysign(MathUtil::TAU, angle);
+    if (Common::Abs(angle - target_angle.data[i]) > float(MathUtil::PI))
+      angle -= Common::CopySign(MathUtil::TAU, angle);
   }
 
   const auto max_accel = std::pow(tilt_group->GetMaxRotationalVelocity(), 2) / MathUtil::TAU;
@@ -143,7 +144,7 @@ void EmulateSwing(MotionState* state, ControllerEmu::Force* swing_group, float t
   // Jerk is scaled based on input distance from center.
   // X and Z scale is connected for sane movement about the circle.
   const auto xz_target_dist = Common::Vec2{target_position.x, target_position.z}.Length();
-  const auto y_target_dist = std::abs(target_position.y);
+  const auto y_target_dist = Common::Abs(target_position.y);
   const auto target_dist = Common::Vec3{xz_target_dist, y_target_dist, xz_target_dist};
   const auto speed = MathUtil::Lerp(Common::Vec3{1, 1, 1} * float(swing_group->GetReturnSpeed()),
                                     Common::Vec3{1, 1, 1} * float(swing_group->GetSpeed()),
@@ -166,7 +167,7 @@ void EmulateSwing(MotionState* state, ControllerEmu::Force* swing_group, float t
   // Clamp X and Z rotation.
   for (const int c : {0, 2})
   {
-    if (std::abs(state->angle.data[c] / max_angle) > 1 &&
+    if (Common::Abs(state->angle.data[c] / max_angle) > 1 &&
         MathUtil::Sign(state->angular_velocity.data[c]) == MathUtil::Sign(state->angle.data[c]))
     {
       state->angular_velocity.data[c] = 0;
@@ -175,7 +176,7 @@ void EmulateSwing(MotionState* state, ControllerEmu::Force* swing_group, float t
 
   // Adjust target position backwards based on swing progress and max angle
   // to simulate a swing with an outstretched arm.
-  const auto backwards_angle = std::max(std::abs(state->angle.x), std::abs(state->angle.z));
+  const auto backwards_angle = std::max(Common::Abs(state->angle.x), Common::Abs(state->angle.z));
   const auto backwards_movement = (1 - std::cos(backwards_angle)) * max_distance;
 
   // TODO: Backswing jerk should be based on x/z speed.
@@ -290,7 +291,7 @@ void ApproachAngleWithAccel(RotationalState* state, const Common::Vec3& angle_ta
   for (std::size_t i = 0; i != offset.data.size(); ++i)
   {
     // If new angle will overshoot stop right on target.
-    if (std::abs(offset.data[i]) < 0.0001 || (change_in_angle.data[i] / offset.data[i] > 1.0))
+    if (Common::Abs(offset.data[i]) < 0.0001 || (change_in_angle.data[i] / offset.data[i] > 1.0))
     {
       state->angular_velocity.data[i] =
           (angle_target.data[i] - state->angle.data[i]) / time_elapsed;

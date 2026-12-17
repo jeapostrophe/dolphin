@@ -122,6 +122,29 @@ inline double CopySign(double magnitude, double sign)
   return std::bit_cast<double>(MagnitudeBits(magnitude) |
                                (std::bit_cast<u64>(sign) & ~DOUBLE_MAGNITUDE_MASK));
 }
+inline double Abs(double d)
+{
+  return std::bit_cast<double>(MagnitudeBits(d));
+}
+// The same for floats, so code of either type (ControllerEmu's templates) calls one name.
+extern const volatile u32 FLOAT_MAGNITUDE_MASK;
+inline float Abs(float f)
+{
+  return std::bit_cast<float>(std::bit_cast<u32>(f) & FLOAT_MAGNITUDE_MASK);
+}
+inline float CopySign(float magnitude, float sign)
+{
+  return std::bit_cast<float>((std::bit_cast<u32>(magnitude) & FLOAT_MAGNITUDE_MASK) |
+                              (std::bit_cast<u32>(sign) & ~FLOAT_MAGNITUDE_MASK));
+}
+inline double CopySign(double magnitude, float sign)
+{
+  return CopySign(magnitude, static_cast<double>(sign));
+}
+inline double CopySign(float magnitude, double sign)
+{
+  return CopySign(static_cast<double>(magnitude), sign);
+}
 
 double ApproximateReciprocalSquareRoot(double val);
 double ApproximateReciprocal(double val);

@@ -3,6 +3,8 @@
 
 #include "InputCommon/ControlReference/FunctionExpression.h"
 
+#include "Common/FloatUtils.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -79,7 +81,7 @@ private:
       return ExpectedArguments{"expression"};
   }
 
-  ControlState GetValue() override { return std::abs(GetArg(0).GetValue()); }
+  ControlState GetValue() override { return Common::Abs(GetArg(0).GetValue()); }
 };
 
 // usage: sin(expression)
@@ -379,7 +381,7 @@ class DeadzoneExpression : public FunctionExpression
   {
     const ControlState val = GetArg(0).GetValue();
     const ControlState deadzone = GetArg(1).GetValue();
-    return std::copysign(std::max(0.0, std::abs(val) - deadzone) / (1.0 - deadzone), val);
+    return Common::CopySign(std::max(0.0, Common::Abs(val) - deadzone) / (1.0 - deadzone), val);
   }
 };
 
@@ -416,7 +418,7 @@ class SmoothExpression : public FunctionExpression
     else
     {
       const ControlState diff = desired_value - m_value;
-      m_value += std::copysign(std::min(max_move, std::abs(diff)), diff);
+      m_value += Common::CopySign(std::min(max_move, Common::Abs(diff)), diff);
     }
 
     return m_value;
@@ -565,16 +567,16 @@ class RelativeExpression : public FunctionExpression
     const ControlState max_abs_value = (GetArgCount() >= 3) ? GetArg(2).GetValue() : 1.0;
 
     const ControlState max_move = input * elapsed * speed;
-    const ControlState diff_from_zero = std::abs(0.0 - m_state);
-    const ControlState diff_from_max = std::abs(max_abs_value - m_state);
+    const ControlState diff_from_zero = Common::Abs(0.0 - m_state);
+    const ControlState diff_from_max = Common::Abs(max_abs_value - m_state);
 
     m_state += std::min(std::max(max_move, -diff_from_zero), diff_from_max) *
-               std::copysign(1.0, max_abs_value);
+               Common::CopySign(1.0, max_abs_value);
 
     if (GetArgCount() >= 4)
       const_cast<Expression&>(GetArg(3)).SetValue(m_state);
 
-    return std::max(0.0, m_state * std::copysign(1.0, max_abs_value));
+    return std::max(0.0, m_state * Common::CopySign(1.0, max_abs_value));
   }
 
 private:

@@ -6,6 +6,7 @@
 #include <cmath>
 
 #include "Common/CommonTypes.h"
+#include "Common/FloatUtils.h"
 #include "Common/Logging/Log.h"
 
 namespace DVDMath
@@ -114,12 +115,19 @@ double CalculateSeekTime(u64 offset_from, u64 offset_to)
   const double position_to = CalculatePhysicalDiscPosition(offset_to);
 
   // Seek time is roughly linear based on head distance travelled
-  const double distance = fabs(position_from - position_to);
+  const double distance = Common::Abs(position_from - position_to);
 
   if (distance < SHORT_SEEK_MAX_DISTANCE)
     return distance * SHORT_SEEK_VELOCITY_INVERSE + SHORT_SEEK_CONSTANT;
   else
     return distance * LONG_SEEK_VELOCITY_INVERSE + LONG_SEEK_CONSTANT;
+}
+
+// A non-negative angle within one turn of `max_angle`. Not fmod, which for a constant turn the
+// compiler inlines around a copysign, whose mask FPCR.AH spoils (Common/FloatUtils.h).
+static double WrapAngle(double angle, double max_angle)
+{
+  return angle - std::trunc(angle / max_angle) * max_angle;
 }
 
 // Returns the time in seconds it takes for the disc to spin to the angle where the
@@ -141,11 +149,11 @@ double CalculateRotationalLatency(u64 offset, double time, bool wii_disc)
   const double rotations_per_second = wii_disc ? WII_ROTATIONS_PER_SECOND : GC_ROTATIONS_PER_SECOND;
 
   const double target_angle =
-      fmod(CalculatePhysicalDiscPosition(offset) / DVD_TRACK_PITCH * MAX_ANGLE, MAX_ANGLE);
-  const double start_angle = fmod(time * rotations_per_second * MAX_ANGLE, MAX_ANGLE);
+      WrapAngle(CalculatePhysicalDiscPosition(offset) / DVD_TRACK_PITCH * MAX_ANGLE, MAX_ANGLE);
+  const double start_angle = WrapAngle(time * rotations_per_second * MAX_ANGLE, MAX_ANGLE);
 
-  // MAX_ANGLE is added so that fmod can't get a negative argument
-  const double angle_diff = fmod(target_angle + MAX_ANGLE - start_angle, MAX_ANGLE);
+  // MAX_ANGLE is added so that the argument can't be negative
+  const double angle_diff = WrapAngle(target_angle + MAX_ANGLE - start_angle, MAX_ANGLE);
 
   const double result = angle_diff / MAX_ANGLE / rotations_per_second;
 

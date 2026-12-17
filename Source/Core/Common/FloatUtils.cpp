@@ -150,6 +150,7 @@ const std::array<BaseAndDec, 32> fres_expected = {{
 
 // Used by fres and ps_res.
 const volatile u64 DOUBLE_MAGNITUDE_MASK = 0x7FFF'FFFF'FFFF'FFFFULL;
+const volatile u32 FLOAT_MAGNITUDE_MASK = 0x7FFF'FFFFU;
 
 double ApproximateReciprocal(double val)
 {

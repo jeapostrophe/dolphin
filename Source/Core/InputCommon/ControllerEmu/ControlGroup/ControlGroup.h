@@ -13,6 +13,7 @@
 #include <type_traits>
 #include <vector>
 
+#include "Common/FloatUtils.h"
 #include "Common/IniFile.h"
 #include "InputCommon/ControllerEmu/Control/Control.h"
 #include "InputCommon/ControllerEmu/Setting/NumericSetting.h"
@@ -96,7 +97,7 @@ public:
   template <typename T>
   static T ApplyDeadzone(T input, std::common_type_t<T> deadzone)
   {
-    return std::copysign(std::max(T{0}, std::abs(input) - deadzone) / (T{1} - deadzone), input);
+    return Common::CopySign(std::max(T{0}, Common::Abs(input) - deadzone) / (T{1} - deadzone), input);
   }
 
   bool HasEnabledSetting() const;
