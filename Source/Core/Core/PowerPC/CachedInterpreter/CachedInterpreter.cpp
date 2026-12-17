@@ -211,6 +211,17 @@ s32 CachedInterpreter::Interpret(PowerPC::PowerPCState& ppc_state,
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
+// An op JitArm64 compiles itself (JitTiming::CompilesFloatOp): its code sets FPRF and no other
+// bit of FPSCR.
+s32 CachedInterpreter::InterpretKeepingFPSCR(PowerPC::PowerPCState& ppc_state,
+                                             const InterpretOperands& operands)
+{
+  const u32 before = ppc_state.fpscr.Hex;
+  operands.func(operands.interpreter, operands.inst);
+  ppc_state.fpscr.Hex = (before & ~FPRF_MASK) | (ppc_state.fpscr.Hex & FPRF_MASK);
+  return sizeof(AnyCallback) + sizeof(operands);
+}
+
 template <bool write_pc>
 s32 CachedInterpreter::InterpretAndCheckExceptions(
     PowerPC::PowerPCState& ppc_state, const InterpretAndCheckExceptionsOperands& operands)
@@ -474,6 +485,13 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
           Write(DcbxLoop, {operands, op.inst.RB,
                            static_cast<u32>(op.opinfo->num_cycles + next[0].opinfo->num_cycles +
                                             next[1].opinfo->num_cycles)});
+        }
+        else if (m_jit_timing && !op.canEndBlock &&
+                 (op.opinfo->type == OpType::DoubleFP || op.opinfo->type == OpType::SingleFP ||
+                  op.opinfo->type == OpType::PS) &&
+                 m_jit_timing->CompilesFloatOp(op))
+        {
+          Write(InterpretKeepingFPSCR, operands);
         }
         else
         {

@@ -140,6 +140,9 @@ private:
   static s32 EndBlockCheckExceptions(std::ostream& stream,
                                      const EndBlockCheckExceptionsOperands& operands);
 
+  static s32 InterpretKeepingFPSCR(PowerPC::PowerPCState& ppc_state,
+                                   const InterpretOperands& operands);
+  static s32 InterpretKeepingFPSCR(std::ostream& stream, const InterpretOperands& operands);
   static s32 DcbxLoop(PowerPC::PowerPCState& ppc_state, const DcbxLoopOperands& operands);
   static s32 DcbxLoop(std::ostream& stream, const DcbxLoopOperands& operands);
 

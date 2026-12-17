@@ -11,7 +11,7 @@ struct CodeOp;
 // The Cached Interpreter's JIT-timed mode (CachedInterpreter::SetJitTiming; JitArm64's AOT interp,
 // retro-trainer HH-34): what a JIT makes of a block's ops, asked of the JIT itself, from the
 // predicates its own compile asks, so the interpreter charges each block as the JIT's AOT form
-// charges it. That form keeps the gather pipe optimization off (MMU::SetAotForm), whose batched
+// charges it and leaves the FPSCR its code leaves. That form keeps the gather pipe optimization off (MMU::SetAotForm), whose batched
 // flushes and mid-block exception checks nothing here models: both write the pipe through MMIO.
 class JitTiming
 {
@@ -31,6 +31,11 @@ public:
   // Whether the JIT skips ops[1] (a dcbst of the line the dcbt ops[0] names); `can_merge` is
   // CanMergeNextInstructions(1) where ops[0] stands.
   virtual bool SkipsNextOp(const PPCAnalyst::CodeOp* ops, bool can_merge) const = 0;
+  // Whether the JIT compiles `op`, a floating-point or paired-single op that is not one of the
+  // FPSCR's own (OpType DoubleFP, SingleFP or PS), itself, never falling back to the
+  // interpreter: its code then changes nothing of FPSCR but FPRF, where Interpreter's also sets
+  // the exception, FR and FI bits.
+  virtual bool CompilesFloatOp(const PPCAnalyst::CodeOp& op) const = 0;
 
 protected:
   ~JitTiming() = default;

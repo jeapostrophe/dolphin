@@ -530,6 +530,23 @@ JitTiming::Exit JitArm64::ExitAfter(const PPCAnalyst::CodeOp& op) const
   return Exit::Plain;
 }
 
+// The floating-point and paired-single handlers' fallbacks: their table entry, JITDISABLE, and
+// FALLBACK_IF of the record bit, of jo.fp_exceptions (the handlers that never touch the FPSCR lack
+// it, and nothing is lost by counting them) and of jo.div_by_zero_exceptions for the ops that
+// divide. fcmpX and ps_cmpXX have no record bit (FL_RC_BIT_F).
+bool JitArm64::CompilesFloatOp(const PPCAnalyst::CodeOp& op) const
+{
+  const u64 flags = op.opinfo->flags;
+  if (OpHandler(op.inst) == &JitArm64::FallBackToInterpreter || bJITOff ||
+      (op.opinfo->type == OpType::PS ? bJITPairedOff : bJITFloatingPointOff))
+  {
+    return false;
+  }
+  if (op.inst.Rc && (flags & FL_RC_BIT_F))
+    return false;
+  return !jo.fp_exceptions && !(jo.div_by_zero_exceptions && (flags & FL_FLOAT_DIV));
+}
+
 void JitArm64::CompileInstruction(PPCAnalyst::CodeOp& op)
 {
   (this->*s_dyna_op_table[op.inst.OPCD])(op.inst);
