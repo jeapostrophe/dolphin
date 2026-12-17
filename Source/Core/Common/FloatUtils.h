@@ -102,6 +102,27 @@ extern const std::array<BaseAndDec, 32> frsqrte_expected;
 extern const std::array<BaseAndDec, 32> fres_expected;
 
 // PowerPC approximation algorithms
+// A double's bits without the sign, and a magnitude under another double's sign, by integer
+// operations on masks read from memory. Not std::fabs, std::copysign or a literal mask where a
+// guest instruction's result depends on it: the compiler builds 0x7FFF'FFFF'FFFF'FFFF in a vector
+// register as FNEG of all-ones, and while FPCR.AH is set (FEAT_AFP) FNEG and FABS leave a NaN's
+// sign alone, so there that mask is all-ones and the fabs or copysign does nothing. AH is set on
+// the CPU thread while the guest is in non-IEEE mode (Common::FPU::SetSIMDMode).
+extern const volatile u64 DOUBLE_MAGNITUDE_MASK;
+inline u64 MagnitudeBits(u64 bits)
+{
+  return bits & DOUBLE_MAGNITUDE_MASK;
+}
+inline u64 MagnitudeBits(double d)
+{
+  return MagnitudeBits(std::bit_cast<u64>(d));
+}
+inline double CopySign(double magnitude, double sign)
+{
+  return std::bit_cast<double>(MagnitudeBits(magnitude) |
+                               (std::bit_cast<u64>(sign) & ~DOUBLE_MAGNITUDE_MASK));
+}
+
 double ApproximateReciprocalSquareRoot(double val);
 double ApproximateReciprocal(double val);
 

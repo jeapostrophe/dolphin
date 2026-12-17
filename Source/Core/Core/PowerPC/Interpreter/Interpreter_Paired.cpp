@@ -62,8 +62,8 @@ void Interpreter::ps_abs(Interpreter& interpreter, UGeckoInstruction inst)
   auto& ppc_state = interpreter.m_ppc_state;
   const auto& b = ppc_state.ps[inst.FB];
 
-  ppc_state.ps[inst.FD].SetBoth(b.PS0AsU64() & ~(UINT64_C(1) << 63),
-                                b.PS1AsU64() & ~(UINT64_C(1) << 63));
+  ppc_state.ps[inst.FD].SetBoth(Common::MagnitudeBits(b.PS0AsU64()),
+                                Common::MagnitudeBits(b.PS1AsU64()));
 
   if (inst.Rc)
     ppc_state.UpdateCR1();

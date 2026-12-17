@@ -40,7 +40,7 @@ double RoundToIntegerMode(double number)
   // numbers can only store subsequent integers, and no longer any decimals
   // This keeps the sign of the unrounded value because it needs to scale it
   // upwards when added
-  const double int_precision = std::copysign(4503599627370496.0, number);
+  const double int_precision = Common::CopySign(4503599627370496.0, number);
 
   // By adding this value to the original number,
   // it will be forced to decide a integer to round to
@@ -119,7 +119,7 @@ void ConvertToInteger(PowerPC::PowerPCState& ppc_state, UGeckoInstruction inst,
     {
       // Also sets FPSCR[XX]
       SetFI(ppc_state, 1);
-      ppc_state.fpscr.FR = fabs(di) > fabs(b);
+      ppc_state.fpscr.FR = Common::MagnitudeBits(di) > Common::MagnitudeBits(b);
     }
   }
 
@@ -332,7 +332,7 @@ void Interpreter::frspx(Interpreter& interpreter, UGeckoInstruction inst)  // ro
   else
   {
     SetFI(ppc_state, b != rounded);
-    ppc_state.fpscr.FR = fabs(rounded) > fabs(b);
+    ppc_state.fpscr.FR = Common::MagnitudeBits(rounded) > Common::MagnitudeBits(b);
     ppc_state.UpdateFPRFSingle(rounded);
     ppc_state.ps[inst.FD].Fill(rounded);
   }
