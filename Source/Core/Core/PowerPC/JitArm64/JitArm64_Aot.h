@@ -32,7 +32,8 @@
 //   leaving the guest state the image's code would (JitTiming.h; the gather pipe written through
 //   MMIO by both, the form keeping that optimization off), so a run's results do not depend on
 //   which blocks its image holds: the interpreter's blocks invalidated with JitArm64's and their
-//   cache lines set in the block bitset compiled dcbx tests (JitCache.h, SetShadowCache), FPSCR's exception, FR and FI bits untouched by a float op the
+//   cache lines set in the block bitset compiled dcbx tests (JitCache.h, SetShadowCache), FPSCR's
+//   exception, FR and FI bits untouched by a float op the
 //   JIT compiles, a compare's or record form's SO bit equal to its LT, psq_st's float rounded
 //   and a NaN's sign under fabs and fneg, each as JitArm64's code has it. Measured on Sin &
 //   Punishment: Star Successor (retro-trainer PLAN RT-123): 1600 frames all interpreted, RAM and

@@ -1073,10 +1073,6 @@ void JitArm64::AotShutdown()
   }
 }
 
-// emit: compile each distinct logged block from its logged words, check it against the shape
-// run's, copy it into the image, free its space, and at the end write the image and exit (0, or 3
-// when a block differs or holds a host address). With DOLPHIN_AOT_FROM the records are an earlier
-// image's (JitArm64_Aot.h): what stands for the shape run's code is that image's.
 // What an image's code and the Cached Interpreter that runs its misses must share, checked on the
 // machine as it stands (an emit runs it first and writes no image if it fails, so no image is
 // made by a build without it): a block only the Cached Interpreter holds, compiled here at the
@@ -1142,6 +1138,10 @@ bool JitArm64::AotSelfTest(std::string* why)
   return ok;
 }
 
+// emit: compile each distinct logged block from its logged words, check it against the shape
+// run's, copy it into the image, free its space, and at the end write the image and exit (0, or 3
+// when a block differs or holds a host address); AotSelfTest first, which also exits 3. With DOLPHIN_AOT_FROM the records are an earlier
+// image's (JitArm64_Aot.h): what stands for the shape run's code is that image's.
 void JitArm64::AotEmit()
 {
   const Settings& cfg = GetSettings();
