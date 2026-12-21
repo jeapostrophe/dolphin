@@ -15,7 +15,9 @@
 // - shape: the JIT, emitting AOT-shaped code (below) from its usual MAP_JIT cache, logging each
 //   block it compiles: its key, the guest words its compile read, its facts, its code's length
 //   and hash, and each link slot as it is assigned;
-// - emit: re-compiles each logged block from its logged words into plain memory, one at a time (so
+// - emit: runs AotSelfTest first (what the image's code and the interpreter of its misses must
+//   share; it writes no image if that fails), then re-compiles each logged block from its logged
+//   words into plain memory, one at a time (so
 //   a log of any size, never only what the code regions hold), checks each is byte for byte the
 //   code the shape run compiled, writes <image>.code and <image>.meta, and exits;
 //   with DOLPHIN_AOT_FROM, the records are an earlier image's of the same form and game (its
@@ -29,7 +31,8 @@
 // - interp: load, with a miss run by the Cached Interpreter, charged as the JIT charges and
 //   leaving the guest state the image's code would (JitTiming.h; the gather pipe written through
 //   MMIO by both, the form keeping that optimization off), so a run's results do not depend on
-//   which blocks its image holds: FPSCR's exception, FR and FI bits untouched by a float op the
+//   which blocks its image holds: the interpreter's blocks invalidated with JitArm64's and their
+//   cache lines set in the block bitset compiled dcbx tests (JitCache.h, SetShadowCache), FPSCR's exception, FR and FI bits untouched by a float op the
 //   JIT compiles, a compare's or record form's SO bit equal to its LT, psq_st's float rounded
 //   and a NaN's sign under fabs and fneg, each as JitArm64's code has it. Measured on Sin &
 //   Punishment: Star Successor (retro-trainer PLAN RT-123): 1600 frames all interpreted, RAM and
