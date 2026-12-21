@@ -1062,9 +1062,81 @@ void JitArm64::AotShutdown()
 // run's, copy it into the image, free its space, and at the end write the image and exit (0, or 3
 // when a block differs or holds a host address). With DOLPHIN_AOT_FROM the records are an earlier
 // image's (JitArm64_Aot.h): what stands for the shape run's code is that image's.
+// What an image's code and the Cached Interpreter that runs its misses must share, checked on the
+// machine as it stands (an emit runs it first and writes no image if it fails, so no image is
+// made by a build without it): a block only the Cached Interpreter holds, compiled here at the
+// PC, has its cache lines set in the block bitset compiled dcbx code tests (JitArm64::dcbx calls
+// for an invalidation only where that bit is set), and an invalidation of its line destroys it.
+// Without the first, a compiled dcbf or icbi over rewritten code left the interpreter's blocks of
+// the old code to run (retro-trainer RT-123: Sin & Punishment: Star Successor froze in Stage 2,
+// whose module is loaded where Stage 1's was).
+bool JitArm64::AotSelfTest(std::string* why)
+{
+  const u32 pc = m_ppc_state.pc;
+  const auto translated = m_mmu.JitCache_TranslateAddress(pc);
+  if (!translated.valid)
+  {
+    *why = fmt::format("the PC {:08x} does not translate", pc);
+    return false;
+  }
+  const u32 line = translated.address / 32;
+  const auto in_bitset = [&] { return (blocks.GetBlockBitSet()[line / 32] >> (line % 32) & 1) != 0; };
+  CachedInterpreter ci(m_system);
+  ci.SetJitTiming(this);
+  ci.Init();
+  blocks.SetShadowCache(ci.GetBlockCache());
+  bool ok = true;
+  const auto held = [&] {
+    return ci.GetBlockCache()->GetBlockFromStartAddress(pc, m_ppc_state.feature_flags) != nullptr;
+  };
+  if (in_bitset())
+  {
+    *why = fmt::format("the block bitset already holds the line of {:08x}, so nothing is tested", pc);
+    ok = false;
+  }
+  if (ok)
+  {
+    ci.Jit(pc);
+    if (!held())
+    {
+      *why = fmt::format("the Cached Interpreter compiled no block at {:08x}", pc);
+      ok = false;
+    }
+    else if (!in_bitset())
+    {
+      *why = fmt::format("a block only the Cached Interpreter holds, at {:08x}, is not in the block "
+                         "bitset compiled dcbx code tests: a compiled dcbf or icbi of its line "
+                         "would leave it to run",
+                         pc);
+      ok = false;
+    }
+  }
+  if (ok)
+  {
+    m_system.GetJitInterface().InvalidateICacheLine(pc);
+    if (held() || in_bitset())
+    {
+      *why = fmt::format("an invalidation of the line of {:08x} left the Cached Interpreter's "
+                         "block ({}) or its bit ({})",
+                         pc, held(), in_bitset());
+      ok = false;
+    }
+  }
+  blocks.SetShadowCache(nullptr);
+  ci.Shutdown();
+  return ok;
+}
+
 void JitArm64::AotEmit()
 {
   const Settings& cfg = GetSettings();
+  if (std::string why; !AotSelfTest(&why))
+  {
+    fprintf(stderr, "JitArm64 AOT emit: self-test failed, no image written: %s\n", why.c_str());
+    std::exit(3);
+  }
+  fprintf(stderr, "JitArm64 AOT emit: self-test passed (the Cached Interpreter's blocks are in "
+                  "the block bitset, and invalidated with it)\n");
   std::ifstream in(cfg.log);
   if (cfg.from.empty() && !in)
   {

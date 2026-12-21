@@ -377,6 +377,7 @@ protected:
   void AotDumpCode(const char* what, const u8* code, size_t len);
   void AotReport();
   void AotShutdown();
+  bool AotSelfTest(std::string* why);
   [[noreturn]] void AotEmit();
   // Space for a table of 8 quantized routines, `which` of AotQuantizedTables(): in the code, or for
   // the AOT form data outside it, so the code holds no address.
