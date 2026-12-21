@@ -185,8 +185,18 @@ public:
   void InvalidateICache(u32 address, u32 length, bool forced);
   void InvalidateICacheLine(u32 address);
   // JitArm64's AOT interp: the Cached Interpreter's cache, which runs the image's misses, is
-  // cleared and invalidated with this one.
-  void SetShadowCache(JitBaseBlockCache* shadow) { m_aot_shadow = shadow; }
+  // cleared and invalidated with this one, and its blocks' cache lines are set in this one's
+  // block bitset too (FinalizeBlock): compiled dcbx code tests that bitset alone before it
+  // calls for an invalidation, so a line whose only blocks are the shadow's must be set there,
+  // or a compiled dcbf or icbi over rewritten code leaves the shadow's stale blocks to run.
+  void SetShadowCache(JitBaseBlockCache* shadow)
+  {
+    if (m_aot_shadow)
+      m_aot_shadow->m_aot_shadow_of = nullptr;
+    m_aot_shadow = shadow;
+    if (shadow)
+      shadow->m_aot_shadow_of = this;
+  }
   void ErasePhysicalRange(u32 address, u32 length);
   void EraseSingleBlock(const JitBlock& block);
 
@@ -197,6 +207,7 @@ protected:
 
   JitBase& m_jit;
   JitBaseBlockCache* m_aot_shadow = nullptr;
+  JitBaseBlockCache* m_aot_shadow_of = nullptr;
 
 private:
   virtual void WriteLinkBlock(const JitBlock::LinkData& source, const JitBlock* dest) = 0;

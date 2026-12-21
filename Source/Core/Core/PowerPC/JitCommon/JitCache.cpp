@@ -175,7 +175,11 @@ void JitBaseBlockCache::FinalizeBlock(JitBlock& block, bool block_link,
   for (auto [range_start, range_end] : block.physical_addresses)
   {
     for (u32 i = range_start & ~31; i < range_end; i += 32)
+    {
       valid_block.Set(i / 32);
+      if (m_aot_shadow_of)
+        m_aot_shadow_of->valid_block.Set(i / 32);
+    }
 
     for (u32 i = range_start & BLOCK_RANGE_MAP_MASK; i < range_end; i += BLOCK_RANGE_SIZE)
       block_range_map[i].insert(&block);
