@@ -19,6 +19,18 @@
 // which changes as the game runs, and they change the code. A load refuses an image unless each checked header
 // field is this core's (CheckHeader names the first that differs, with both values); a block is
 // installed only where the analyzer, run on live memory, gives exactly its ops, and its facts hold.
+//
+// Growing an image (retro-trainer PLAN RT-129). An image is its own growable form: its meta holds
+// every link in slot order and every block's whole record, so nothing is kept beside it. A shape
+// run with DOLPHIN_AOT_FROM starts with that image's links in their slots (AotSeedLinks), so a
+// block the image holds compiles there to the code the image holds, a link the image lacks takes
+// the next slot after them, and the run's log says what it was seeded with ("S count hash", after
+// its R line). An emit with DOLPHIN_AOT_FROM and DOLPHIN_AOT_LOG takes the image's records, then
+// the log's: the log's S line must name that image's links, its L lines continue from them, and a
+// block of the image the run compiled again must have compiled to the image's code. So a grown
+// image's first links and blocks are the old image's, in its order, and only runs the image has
+// not seen are replayed. Replayed alike, growing by a run gives the image one shape run of
+// everything would: such a run meets the image's links first, then that run's, in the same order.
 
 #include "Core/PowerPC/JitArm64/JitArm64_Aot.h"
 
@@ -242,6 +254,52 @@ constexpr u32 IMAGE_VERSION = 3;
 static bool IsZero16(const u8 b[16])
 {
   return std::all_of(b, b + 16, [](u8 v) { return v == 0; });
+}
+
+// An image's <prefix>.meta as it is read back (an emit from an image, a shape run seeded from
+// one): its header and the words after it. False for a file that is not there or is no whole
+// number of words past a header.
+struct MetaFile
+{
+  ImageHeader header;
+  std::vector<u32> words;
+};
+
+static bool ReadMeta(const std::string& prefix, MetaFile* out)
+{
+  std::ifstream f(prefix + ".meta", std::ios::binary);
+  if (!f)
+    return false;
+  const std::vector<u8> bytes{std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
+  if (bytes.size() < sizeof(ImageHeader) || (bytes.size() - sizeof(ImageHeader)) % 4 != 0)
+    return false;
+  memcpy(&out->header, bytes.data(), sizeof(ImageHeader));
+  out->words.resize((bytes.size() - sizeof(ImageHeader)) / 4);
+  memcpy(out->words.data(), bytes.data() + sizeof(ImageHeader), 4 * out->words.size());
+  return true;
+}
+
+// The links of a meta's words, in slot order, into `keys`: the index of the word after them and
+// their stubs' offset (where the blocks begin), or 0 for words that end inside them or name
+// another routine table or more links than LINKS_MAX.
+static size_t MetaLinks(const std::vector<u32>& words, std::vector<u64>* keys)
+{
+  size_t w = 2 + R_COUNT;
+  if (words.size() < w + 1 || words[1] != R_COUNT)
+    return 0;
+  const u32 nlinks = words[w++];
+  if (nlinks > LINKS_MAX || words.size() - w < 2ULL * nlinks + 1)
+    return 0;
+  for (u32 k = 0; k < nlinks; k++, w += 2)
+    keys->push_back(AotKey(words[w], words[w + 1]));
+  return w + 1;
+}
+
+// What a block log's S line says of the links its shape run was seeded with ("Growing an image"):
+// one hash of their keys in slot order.
+static u64 LinksHash(const std::vector<u64>& keys, size_t count)
+{
+  return Fnv64(keys.data(), 8 * count);
 }
 
 // This core build's LC_UUID (from the Mach-O image holding this function); false off Apple, and
@@ -713,6 +771,56 @@ bool JitArm64::AotFactsHold(const ImageBlock& ib, u32 ea) const
   return true;
 }
 
+// Whether an image with header `got` is of this build's form and this game: its records can be
+// this build's (an emit from it, a shape run seeded from it). The loading build and the code's
+// size are not asked; AotOpenImage asks them of an image it runs.
+bool JitArm64::AotSameForm(const u8* got_bytes) const
+{
+  ImageHeader got, want;
+  memcpy(&got, got_bytes, sizeof(got));
+  u8 want_bytes[sizeof(ImageHeader)];
+  AotHeader(want_bytes, got.nblocks, got.code_size, nullptr);
+  memcpy(&want, want_bytes, sizeof(want));
+  return got.magic == want.magic && got.version == want.version &&
+         got.import_count == want.import_count && got.imports_hash == want.imports_hash &&
+         got.layout_hash == want.layout_hash && got.abi_hash == want.abi_hash &&
+         !memcmp(got.rom_md5, want.rom_md5, 16);
+}
+
+// shape, seeded ("Growing an image"): the links of the image <from>.meta into their slots, before
+// the routines and the links' stubs are generated. False, saying why, for an image that cannot
+// seed this run.
+bool JitArm64::AotSeedLinks(const std::string& from, std::string* why)
+{
+  MetaFile meta;
+  if (!ReadMeta(from, &meta))
+  {
+    *why = fmt::format("cannot read the image {}.meta", from);
+    return false;
+  }
+  if (!AotSameForm(reinterpret_cast<const u8*>(&meta.header)))
+  {
+    *why = fmt::format("the image {} is not of this form and game", from);
+    return false;
+  }
+  std::vector<u64> keys;
+  if (!MetaLinks(meta.words, &keys))
+  {
+    *why = fmt::format("the image {}.meta ends inside its link table", from);
+    return false;
+  }
+  for (const u64 key : keys)
+  {
+    if (!AotAddLink(key))
+    {
+      *why = fmt::format("the image {} lists the link {:08x} twice", from, static_cast<u32>(key));
+      return false;
+    }
+  }
+  m_aot->seed_links = keys.size();
+  return true;
+}
+
 void JitArm64::AotInit()
 {
   const Settings& cfg = GetSettings();
@@ -746,6 +854,12 @@ void JitArm64::AotInit()
 
   if (cfg.mode == Mode::Shape || cfg.mode == Mode::Emit)
   {
+    const bool seeded = cfg.mode == Mode::Shape && !cfg.from.empty();
+    if (std::string why; seeded && !AotSeedLinks(cfg.from, &why))
+    {
+      fprintf(stderr, "JitArm64 AOT: no shape run seeded from an image: %s\n", why.c_str());
+      std::exit(2);
+    }
     GenerateAsmAndResetFreeMemoryRanges();
     if (cfg.mode == Mode::Shape)
     {
@@ -758,6 +872,13 @@ void JitArm64::AotInit()
       fprintf(m_aot->log, "R %zu %016" PRIx64 " %zu %016" PRIx64 " %016" PRIx64 "\n",
               m_aot->routines_size, Fnv64(m_aot->routines_begin, m_aot->routines_size),
               m_aot->imports.names.size(), AotImportsHash(), AotAbiHash());
+      if (seeded)
+      {
+        fprintf(m_aot->log, "S %zu %016" PRIx64 "\n", m_aot->seed_links,
+                LinksHash(m_aot->link_keys, m_aot->seed_links));
+        fprintf(stderr, "JitArm64 AOT: seeded with the %zu links of %s\n", m_aot->seed_links,
+                cfg.from.c_str());
+      }
       fflush(m_aot->log);
       VMReport("at init");
     }
@@ -1141,7 +1262,9 @@ bool JitArm64::AotSelfTest(std::string* why)
 // emit: compile each distinct logged block from its logged words, check it against the shape
 // run's, copy it into the image, free its space, and at the end write the image and exit (0, or 3
 // when a block differs or holds a host address); AotSelfTest first, which also exits 3. With DOLPHIN_AOT_FROM the records are an earlier
-// image's (JitArm64_Aot.h): what stands for the shape run's code is that image's.
+// image's (JitArm64_Aot.h): what stands for the shape run's code is that image's. With a log too,
+// the image is grown by the log of a shape run seeded from it ("Growing an image", above): the
+// image's records first, then the log's.
 void JitArm64::AotEmit()
 {
   const Settings& cfg = GetSettings();
@@ -1152,8 +1275,11 @@ void JitArm64::AotEmit()
   }
   fprintf(stderr, "JitArm64 AOT emit: self-test passed (the Cached Interpreter's blocks are in "
                   "the block bitset, and invalidated with it)\n");
+  const bool from_image = !cfg.from.empty();
+  // an image grown by a log: both sources of records
+  const bool grown = from_image && !cfg.log.empty();
   std::ifstream in(cfg.log);
-  if (cfg.from.empty() && !in)
+  if ((!from_image || grown) && !in)
   {
     fprintf(stderr, "JitArm64 AOT emit: cannot read %s\n", cfg.log.c_str());
     std::exit(2);
@@ -1165,48 +1291,35 @@ void JitArm64::AotEmit()
     u64 hash;
     u32 unresolved, nhooks, nfacts;
     std::vector<u32> ops, hooks, facts;
+    bool of_image = false;  // its len and hash are an image's code's, not a shape run's
   };
   std::vector<Rec> recs;
   std::map<std::tuple<u32, u32, std::vector<u32>, std::vector<u32>, std::vector<u32>>, size_t> seen;
-  u32 dup_differs = 0, routines_differ = 0, malformed = 0, r_lines = 0, line_no = 0;
+  u32 dup_differs = 0, routines_differ = 0, malformed = 0, r_lines = 0, s_lines = 0, line_no = 0;
   std::string line;
-  const bool from_image = !cfg.from.empty();
   // The records of an earlier image (DOLPHIN_AOT_FROM), in its order: its links, then each block
   // with the length and hash of the code it holds, as a log's record has the shape run's.
   auto read_image = [&] {
-    auto slurp = [](const std::string& path, std::vector<u8>* out) {
-      std::ifstream f(path, std::ios::binary);
-      if (!f)
-        return false;
-      out->assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
-      return true;
-    };
-    std::vector<u8> ocode, ometa;
-    if (!slurp(cfg.from + ".code", &ocode) || !slurp(cfg.from + ".meta", &ometa) ||
-        ometa.size() < sizeof(ImageHeader) || (ometa.size() - sizeof(ImageHeader)) % 4 != 0)
+    std::vector<u8> ocode;
+    if (std::ifstream f(cfg.from + ".code", std::ios::binary); f)
+      ocode.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    MetaFile ometa;
+    if (ocode.empty() || !ReadMeta(cfg.from, &ometa))
     {
       fprintf(stderr, "JitArm64 AOT emit: cannot read the image %s.code and .meta\n", cfg.from.c_str());
       std::exit(2);
     }
-    ImageHeader got, want;
-    memcpy(&got, ometa.data(), sizeof(got));
-    u8 want_bytes[sizeof(ImageHeader)];
-    AotHeader(want_bytes, got.nblocks, got.code_size, nullptr);
-    memcpy(&want, want_bytes, sizeof(want));
+    const ImageHeader& got = ometa.header;
     // Another form's or game's blocks are not this build's records
-    if (got.magic != want.magic || got.version != want.version ||
-        got.import_count != want.import_count || got.imports_hash != want.imports_hash ||
-        got.layout_hash != want.layout_hash || got.abi_hash != want.abi_hash ||
-        memcmp(got.rom_md5, want.rom_md5, 16) || got.code_size != ocode.size())
+    if (!AotSameForm(reinterpret_cast<const u8*>(&got)) || got.code_size != ocode.size())
     {
       fprintf(stderr, "JitArm64 AOT emit: the image %s is not of this form and game\n",
               cfg.from.c_str());
       routines_differ++;
       return;
     }
-    const size_t nwords = (ometa.size() - sizeof(ImageHeader)) / 4;
-    std::vector<u32> words(nwords);
-    memcpy(words.data(), ometa.data() + sizeof(ImageHeader), 4 * nwords);
+    const std::vector<u32>& words = ometa.words;
+    const size_t nwords = words.size();
     size_t w = 0;
     auto have = [&](u64 n) { return nwords - w >= n; };
     if (!have(2 + R_COUNT) || words[1] != R_COUNT || words[0] != m_aot->routines_size ||
@@ -1219,17 +1332,17 @@ void JitArm64::AotEmit()
     for (u32 i = 0; i < R_COUNT; i++)
       if (words[2 + i] != static_cast<u32>(m_aot->routines[i] - m_aot->routines_begin))
         routines_differ++;
-    w = 2 + R_COUNT;
-    const u32 nlinks = have(1) ? words[w++] : 0;
-    if (!have(2ULL * nlinks + 1))
+    std::vector<u64> keys;
+    w = MetaLinks(words, &keys);
+    if (!w)
     {
       malformed++;
       return;
     }
-    for (u32 k = 0; k < nlinks; k++, w += 2)
-      if (!AotAddLink(AotKey(words[w], words[w + 1])))
+    for (const u64 key : keys)
+      if (!AotAddLink(key))
         malformed++;
-    w++;  // the stubs' offset
+    m_aot->seed_links = m_aot->link_keys.size();
     for (u32 i = 0; i < got.nblocks; i++)
     {
       if (!have(7) || !have(7 + 2ULL * words[w + 2] + 2ULL * words[w + 3] + 4ULL * words[w + 4]) ||
@@ -1248,6 +1361,7 @@ void JitArm64::AotEmit()
       r.len = words[w + 6];
       r.hash = Fnv64(ocode.data() + words[w + 5], r.len);
       r.unresolved = 0;
+      r.of_image = true;
       w += 7;
       r.ops.assign(words.begin() + w, words.begin() + w + 2 * r.nops);
       w += 2 * r.nops;
@@ -1265,6 +1379,7 @@ void JitArm64::AotEmit()
   };
   if (from_image)
     read_image();
+  const size_t image_blocks = recs.size();
   // Each line whole: a record cut short (a shape run that did not end) or with anything after its
   // fields is malformed, never read as far as it goes.
   auto parse_record = [](const char* p, Rec* r) {
@@ -1297,9 +1412,39 @@ void JitArm64::AotEmit()
     }
     return strspn(p, " \r") == strlen(p);
   };
-  while (!from_image && std::getline(in, line))
+  while ((!from_image || grown) && std::getline(in, line))
   {
     line_no++;
+    if (line.starts_with("S "))
+    {
+      // The links the log's shape run was seeded with: this image's, or the log's L lines number
+      // other slots than its blocks' code holds
+      size_t count;
+      u64 hash;
+      int n = 0;
+      s_lines++;
+      if (sscanf(line.c_str(), "S %zu %" SCNx64 "%n", &count, &hash, &n) != 2 ||
+          strspn(line.c_str() + n, " \r") != line.size() - n)
+      {
+        fprintf(stderr, "JitArm64 AOT emit: line %u: a malformed S line\n", line_no);
+        malformed++;
+      }
+      else if (!grown)
+      {
+        fprintf(stderr, "JitArm64 AOT emit: line %u: the log's shape run was seeded from an image "
+                        "(%zu links): name that image in DOLPHIN_AOT_FROM\n",
+                line_no, count);
+        malformed++;
+      }
+      else if (count != m_aot->seed_links || hash != LinksHash(m_aot->link_keys, m_aot->seed_links))
+      {
+        fprintf(stderr, "JitArm64 AOT emit: line %u: the log's shape run was not seeded from the "
+                        "image %s (%zu links seeded, the image has %zu)\n",
+                line_no, cfg.from.c_str(), count, m_aot->seed_links);
+        malformed++;
+      }
+      continue;
+    }
     if (line.starts_with("L "))
     {
       u32 k, ea, ff;
@@ -1351,17 +1496,42 @@ void JitArm64::AotEmit()
         seen.emplace(std::make_tuple(r.ea, r.ff, r.ops, r.hooks, r.facts), recs.size());
     if (!fresh)
     {
-      if (recs[it->second].hash != r.hash || recs[it->second].len != r.len)
+      const Rec& first = recs[it->second];
+      if (first.hash != r.hash || first.len != r.len)
+      {
+        // growing: a block of the image the log's run compiled to other code than the image holds
+        if (first.of_image && dup_differs < 10)
+          fprintf(stderr, "JitArm64 AOT emit: line %u: %08x compiled to %zu bytes in the log's "
+                          "shape run, and the image holds %zu (or other code of that length)\n",
+                  line_no, r.ea, r.len, first.len);
         dup_differs++;
+      }
       continue;
     }
     recs.push_back(std::move(r));
   }
   // The R line is what ties the log to this build's routines and imports: a log without one is
   // checked against nothing
-  if (!from_image && r_lines != 1)
+  if ((!from_image || grown) && r_lines != 1)
   {
     fprintf(stderr, "JitArm64 AOT emit: the log has %u R lines, not 1\n", r_lines);
+    malformed++;
+  }
+  // A log grown onto an image names the image's links once: without its S line the run numbered
+  // its links from slot 0, the image's own slots
+  if (grown && s_lines != 1)
+  {
+    fprintf(stderr, "JitArm64 AOT emit: the log has %u S lines, not 1: its shape run was not "
+                    "seeded from the image (DOLPHIN_AOT_FROM in the shape run too)\n",
+            s_lines);
+    malformed++;
+  }
+  // An op compiled otherwise than the image's build compiled it is a re-emit's business: a block
+  // of the image the seeded run compiled again would differ from the image for that alone
+  if (grown && !cfg.changed.empty())
+  {
+    fprintf(stderr, "JitArm64 AOT emit: DOLPHIN_AOT_CHANGED with a log: re-emit the image for "
+                    "this build first, then grow it\n");
     malformed++;
   }
 
@@ -1423,7 +1593,7 @@ void JitArm64::AotEmit()
         }
       }
     }
-    else if (from_image && !m_aot->imports.unresolved_in_unit && !facts_differ &&
+    else if (r.of_image && !m_aot->imports.unresolved_in_unit && !facts_differ &&
              (len != r.len || Fnv64(bcode, len) != r.hash) && holds_changed_op(r))
     {
       changed++;
@@ -1436,8 +1606,9 @@ void JitArm64::AotEmit()
         unresolved++;
       else
         differs++;
-      fprintf(stderr, "JitArm64 AOT emit: %08x differs (%zu bytes against %zu%s)\n", r.ea, len,
-              r.len, facts_differ ? "; its facts differ" : "");
+      fprintf(stderr, "JitArm64 AOT emit: %08x differs from the %s (%zu bytes against %zu%s)\n",
+              r.ea, r.of_image ? "image's" : "shape run's", len, r.len,
+              facts_differ ? "; its facts differ" : "");
     }
     const u32 off = static_cast<u32>(code.size());
     code.insert(code.end(), bcode, bcode + len);
@@ -1491,7 +1662,16 @@ void JitArm64::AotEmit()
           "lines), %zu bytes of code (routines %zu); %u differ from the %s, %u hold a "
           "host address, %u failed\n",
           recs.size(), dup_differs, malformed, code.size(), m_aot->routines_size, differs,
-          from_image ? "image's" : "shape run's", unresolved, failed);
+          grown ? "image's or the shape run's" : from_image ? "image's" : "shape run's", unresolved,
+          failed);
+  if (grown)
+  {
+    fprintf(stderr,
+            "JitArm64 AOT emit: grown from %s: its %zu blocks and %zu links, then %zu blocks and "
+            "%zu links of the log\n",
+            cfg.from.c_str(), image_blocks, m_aot->seed_links, recs.size() - image_blocks,
+            m_aot->link_keys.size() - m_aot->seed_links);
+  }
   if (from_image)
   {
     fprintf(stderr,

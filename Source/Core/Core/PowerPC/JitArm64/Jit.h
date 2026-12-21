@@ -351,6 +351,8 @@ protected:
   u64 AotImportsHash() const;
   u64 AotAbiHash() const;
   bool AotHeader(u8* out, u32 nblocks, u32 code_size, const u8* core_uuid) const;
+  bool AotSameForm(const u8* got_bytes) const;
+  bool AotSeedLinks(const std::string& from, std::string* why);
   bool AotOpenImage(const std::string& path, std::string* why);
   void AotStartInterpreter();
   void AotMiss(u32 em_address);

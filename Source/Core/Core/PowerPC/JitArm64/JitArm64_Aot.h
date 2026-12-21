@@ -14,7 +14,10 @@
 // loader JIT is the other writer of code), with FPRF on, and maps no fastmem arena.
 // - shape: the JIT, emitting AOT-shaped code (below) from its usual MAP_JIT cache, logging each
 //   block it compiles: its key, the guest words its compile read, its facts, its code's length
-//   and hash, and each link slot as it is assigned;
+//   and hash, and each link slot as it is assigned; with DOLPHIN_AOT_FROM, seeded with that
+//   image's links in their slots, so its log grows the image (JitArm64_Aot.cpp, "Growing an
+//   image": the emit then takes DOLPHIN_AOT_FROM and DOLPHIN_AOT_LOG, the image's records and
+//   then the log's);
 // - emit: runs AotSelfTest first (what the image's code and the interpreter of its misses must
 //   share; it writes no image if that fails), then re-compiles each logged block from its logged
 //   words into plain memory, one at a time (so
@@ -82,7 +85,8 @@ struct Settings
   u32 corrupt = 0;  // DOLPHIN_AOT_CORRUPT (hex); emit: this block's code gets one instruction
                     // changed (a red receipt)
   std::string from;  // DOLPHIN_AOT_FROM; emit: an earlier image's prefix (<from>.code and
-                     // <from>.meta), whose blocks and links are the records instead of a log's
+                     // <from>.meta), whose blocks and links are the records instead of a log's,
+                     // or, with a log, before its; shape: the image whose links seed the run
   // DOLPHIN_AOT_CHANGED ("mask:value,..." in hex); emit from an image: an op whose code this
   // build compiles otherwise than the image's did ((word & mask) == value)
   std::vector<std::pair<u32, u32>> changed;
@@ -183,6 +187,8 @@ struct State
   std::unique_ptr<const u8*[]> link_table;
   std::vector<u64> link_keys;
   std::unordered_map<u64, u32> link_slot_of;
+  // the links an image gave before any of this run's (a seeded shape run, an emit from an image)
+  size_t seed_links = 0;
   const u8* link_stubs = nullptr;
   // the compile's facts, as it asks them; emit answers from its record's (emit_facts)
   std::vector<u32> facts;
