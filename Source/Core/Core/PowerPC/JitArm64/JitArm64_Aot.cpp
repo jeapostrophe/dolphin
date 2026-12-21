@@ -32,6 +32,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <unordered_set>
 
 #ifndef _WIN32
 #include <dlfcn.h>
@@ -408,6 +409,23 @@ static const bool s_nolink = getenv("DOLPHIN_AOT_NOLINK") != nullptr;
 static const bool s_noimage = getenv("DOLPHIN_AOT_NOIMAGE") != nullptr;
 static u64 s_n = 0, s_cum = FNV64_BASIS, s_last = 0;
 static bool s_window = false;
+// DOLPHIN_TRACE_PCS: a file of block addresses (hex, one a line); shape then counts only
+// dispatches of those (the blocks an interp run of an image interpreted, its "P" lines), and
+// in the window writes the others too ("b").
+static const std::unordered_set<u32>* s_pcs = [] {
+  const char* path = getenv("DOLPHIN_TRACE_PCS");
+  std::unordered_set<u32>* set = nullptr;
+  if (path && *path)
+  {
+    set = new std::unordered_set<u32>;
+    std::ifstream in(path);
+    std::string line;
+    while (std::getline(in, line))
+      set->insert(static_cast<u32>(strtoul(line.c_str(), nullptr, 16)));
+  }
+  return set;
+}();
+static std::unordered_set<u32> s_seen;
 
 bool Window()
 {
@@ -448,6 +466,14 @@ static void Block(u32 pc, s32 downcount, const PowerPC::PowerPCState* ppc)
   if (h == s_last)
     return;
   s_last = h;
+  if (s_pcs && !s_pcs->contains(pc))
+  {
+    if (s_window)
+      Dump("b", pc, 0, *ppc);
+    return;
+  }
+  if (!s_pcs && s_seen.insert(pc).second)
+    fprintf(s_trace, "P %08x\n", pc);
   s_cum = Fnv64(&h, sizeof(h), s_cum);
   s_n++;
   if (s_n % s_every == 0)
@@ -1029,12 +1055,14 @@ bool JitArm64::AotOpenImage(const std::string& path, std::string* why)
 // analyzer's on live memory; otherwise load stops, and interp runs it on the Cached Interpreter.
 void JitArm64::AotMiss(u32 em_address)
 {
-  if (JitArm64Aot::Diag::s_trace)
-    AotTraceBlock(em_address, m_ppc_state.downcount, &m_ppc_state);
+  if (JitArm64Aot::Diag::Window())
+    JitArm64Aot::Diag::Dump("miss", em_address, 0, m_ppc_state);
   // A block the Cached Interpreter holds already missed the image when it was first reached
   if (m_aot_ci && m_aot_ci->AotHasBlock())
   {
     m_aot->stats.interp_blocks++;
+    if (JitArm64Aot::Diag::s_trace)
+      AotTraceBlock(em_address, m_ppc_state.downcount, &m_ppc_state);
     m_aot_ci->AotExecuteOneBlock();
     return;
   }
@@ -1086,6 +1114,8 @@ void JitArm64::AotMiss(u32 em_address)
     std::_Exit(5);  // from the CPU thread: no static destructors under the other threads
   }
   m_aot->stats.interp_blocks++;
+  if (JitArm64Aot::Diag::s_trace)
+    AotTraceBlock(em_address, m_ppc_state.downcount, &m_ppc_state);
   m_aot_ci->AotExecuteOneBlock();
 }
 
