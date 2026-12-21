@@ -354,6 +354,8 @@ protected:
   bool AotOpenImage(const std::string& path, std::string* why);
   void AotStartInterpreter();
   void AotMiss(u32 em_address);
+  static void AotTraceBlock(u32 pc, s32 downcount, const PowerPC::PowerPCState* ppc);
+  static bool AotTracingBlocks();
   void AotLogBlock(const JitBlock& b);
   // Links: the slot of the exits to `destination` under the current feature flags (shape assigns
   // one and logs it; emit has them from the log), and a block's slot pointed at it once installed.

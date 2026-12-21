@@ -607,6 +607,7 @@ bool retro_unserialize(const void* data, size_t size)
     PointerWrap p((u8**)&data, size, PointerWrap::Mode::Read);
     State::DoState(Core::System::GetInstance(), p);
   }, true);
+  JitArm64Aot::Diag::Reset();
 
   if (!was_cpu)
     Core::UndeclareAsCPUThread();

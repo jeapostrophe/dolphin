@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "Core/PowerPC/CachedInterpreter/CachedInterpreter.h"
+#include "Core/PowerPC/JitArm64/JitArm64_Aot.h"
 
 #include <algorithm>
 #include <span>
@@ -159,6 +160,8 @@ s32 CachedInterpreter::DcbxLoop(PowerPC::PowerPCState& ppc_state, const DcbxLoop
   {
     ppc_state.gpr[operands.rb] = rb + 32 * k;
     operands.func(operands.interpreter, operands.inst);
+  if (JitArm64Aot::Diag::Window())
+    JitArm64Aot::Diag::Dump("op", operands.current_pc, operands.inst.hex, ppc_state);
   }
   return sizeof(AnyCallback) + sizeof(operands);
 }
@@ -216,6 +219,8 @@ s32 CachedInterpreter::Interpret(PowerPC::PowerPCState& ppc_state,
     ppc_state.npc = operands.current_pc + 4;
   }
   operands.func(operands.interpreter, operands.inst);
+  if (JitArm64Aot::Diag::Window())
+    JitArm64Aot::Diag::Dump("op", operands.current_pc, operands.inst.hex, ppc_state);
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
@@ -226,6 +231,8 @@ s32 CachedInterpreter::InterpretKeepingFPSCR(PowerPC::PowerPCState& ppc_state,
 {
   const u32 before = ppc_state.fpscr.Hex;
   operands.func(operands.interpreter, operands.inst);
+  if (JitArm64Aot::Diag::Window())
+    JitArm64Aot::Diag::Dump("op", operands.current_pc, operands.inst.hex, ppc_state);
   ppc_state.fpscr.Hex = (before & ~FPRF_MASK) | (ppc_state.fpscr.Hex & FPRF_MASK);
   return sizeof(AnyCallback) + sizeof(operands);
 }
@@ -236,6 +243,8 @@ s32 CachedInterpreter::InterpretWithCompareSO(PowerPC::PowerPCState& ppc_state,
                                               const InterpretWithCompareSOOperands& operands)
 {
   operands.func(operands.interpreter, operands.inst);
+  if (JitArm64Aot::Diag::Window())
+    JitArm64Aot::Diag::Dump("op", operands.current_pc, operands.inst.hex, ppc_state);
   u64& field = ppc_state.cr.fields[operands.field];
   constexpr u64 lt = 1ULL << PowerPC::CR_EMU_LT_BIT, so = 1ULL << PowerPC::CR_EMU_SO_BIT;
   field = (field & lt) ? (field | so) : (field & ~so);
@@ -252,6 +261,8 @@ s32 CachedInterpreter::InterpretAndCheckExceptions(
     ppc_state.npc = operands.current_pc + 4;
   }
   operands.func(operands.interpreter, operands.inst);
+  if (JitArm64Aot::Diag::Window())
+    JitArm64Aot::Diag::Dump("op", operands.current_pc, operands.inst.hex, ppc_state);
 
   if ((ppc_state.Exceptions & (EXCEPTION_DSI | EXCEPTION_PROGRAM)) != 0)
   {

@@ -61,6 +61,11 @@
 #include "Common/Arm64Emitter.h"
 #include "Common/CommonTypes.h"
 
+namespace PowerPC
+{
+struct PowerPCState;
+}
+
 namespace JitArm64Aot
 {
 enum class Mode
@@ -195,6 +200,14 @@ struct State
         link_misses = 0, unlinks = 0, fact_refusals = 0;
   } stats;
 };
+
+// Lane-only diagnostics (JitArm64_Aot.cpp)
+namespace Diag
+{
+bool Window();
+void Reset();
+void Dump(const char* tag, u32 pc, u32 inst, const PowerPC::PowerPCState& ppc);
+}  // namespace Diag
 
 constexpr u64 FNV64_BASIS = 0xcbf29ce484222325ULL;
 u64 Fnv64(const void* data, size_t size, u64 h = FNV64_BASIS);

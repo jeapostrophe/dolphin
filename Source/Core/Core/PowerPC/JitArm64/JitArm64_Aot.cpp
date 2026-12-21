@@ -383,6 +383,94 @@ u64 JitArm64::AotAbiHash() const
   return Fnv64(text.data(), text.size());
 }
 
+// Lane-only (retro-trainer RT-123; never for a pinned core): lockstep diagnostics. Each block
+// dispatch since the last state load (shape's dispatcher; interp's misses) folds its PC,
+// downcount and guest registers into a running hash, written every DOLPHIN_TRACE_EVERY
+// dispatches to DOLPHIN_TRACE_BLOCKS; dispatches DOLPHIN_TRACE_FROM to FROM + DOLPHIN_TRACE_COUNT
+// are written whole, and there the Cached Interpreter writes each op it runs (Dump).
+// DOLPHIN_AOT_NOLINK leaves every link at its stub (each exit through the dispatcher);
+// DOLPHIN_AOT_NOIMAGE makes every lookup of the image a miss.
+namespace JitArm64Aot::Diag
+{
+static u64 EnvU64(const char* name, u64 otherwise)
+{
+  const char* v = getenv(name);
+  return v && *v ? strtoull(v, nullptr, 0) : otherwise;
+}
+static FILE* s_trace = [] {
+  const char* path = getenv("DOLPHIN_TRACE_BLOCKS");
+  return path && *path ? fopen(path, "w") : nullptr;
+}();
+static const u64 s_every = EnvU64("DOLPHIN_TRACE_EVERY", 10000);
+static const u64 s_from = EnvU64("DOLPHIN_TRACE_FROM", UINT64_MAX);
+static const u64 s_count = EnvU64("DOLPHIN_TRACE_COUNT", 0);
+static const bool s_nolink = getenv("DOLPHIN_AOT_NOLINK") != nullptr;
+static const bool s_noimage = getenv("DOLPHIN_AOT_NOIMAGE") != nullptr;
+static u64 s_n = 0, s_cum = FNV64_BASIS, s_last = 0;
+static bool s_window = false;
+
+bool Window()
+{
+  return s_window;
+}
+void Reset()
+{
+  s_n = 0;
+  s_cum = FNV64_BASIS;
+  s_last = 0;
+  s_window = false;
+  if (s_trace)
+    fprintf(s_trace, "S\n");
+}
+void Dump(const char* tag, u32 pc, u32 inst, const PowerPC::PowerPCState& ppc)
+{
+  fprintf(s_trace, "%s %08x %08x dc %d cr %08x ca %x so_ov %x fpscr %08x msr %08x lr %08x ctr %08x\n  gpr",
+          tag, pc, inst, ppc.downcount, ppc.cr.Get(), ppc.xer_ca, ppc.xer_so_ov, ppc.fpscr.Hex,
+          ppc.msr.Hex, ppc.spr[SPR_LR], ppc.spr[SPR_CTR]);
+  for (u32 r : ppc.gpr)
+    fprintf(s_trace, " %08x", r);
+  fprintf(s_trace, "\n  ps");
+  for (const auto& r : ppc.ps)
+    fprintf(s_trace, " %016" PRIx64 ":%016" PRIx64, r.PS0AsU64(), r.PS1AsU64());
+  fprintf(s_trace, "\n  gqr");
+  for (int i = 0; i < 8; i++)
+    fprintf(s_trace, " %08x", ppc.spr[SPR_GQR0 + i]);
+  fputc('\n', s_trace);
+}
+static void Block(u32 pc, s32 downcount, const PowerPC::PowerPCState* ppc)
+{
+  u64 h = Fnv64(ppc->gpr, sizeof(ppc->gpr));
+  h = Fnv64(ppc->ps, sizeof(ppc->ps), h);
+  const u32 more[] = {pc, static_cast<u32>(downcount), ppc->cr.Get(), ppc->xer_ca, ppc->xer_so_ov,
+                      ppc->fpscr.Hex, ppc->msr.Hex, ppc->spr[SPR_LR], ppc->spr[SPR_CTR]};
+  h = Fnv64(more, sizeof(more), h);
+  // shape's dispatcher is reached twice by a block it compiles
+  if (h == s_last)
+    return;
+  s_last = h;
+  s_cum = Fnv64(&h, sizeof(h), s_cum);
+  s_n++;
+  if (s_n % s_every == 0)
+    fprintf(s_trace, "C %" PRIu64 " %016" PRIx64 "\n", s_n, s_cum);
+  s_window = s_n >= s_from && s_n - s_from < s_count;
+  if (s_window)
+  {
+    fprintf(s_trace, "B %" PRIu64 " ", s_n);
+    Dump("block", pc, 0, *ppc);
+  }
+}
+}  // namespace JitArm64Aot::Diag
+
+void JitArm64::AotTraceBlock(u32 pc, s32 downcount, const PowerPC::PowerPCState* ppc)
+{
+  JitArm64Aot::Diag::Block(pc, downcount, ppc);
+}
+
+bool JitArm64::AotTracingBlocks()
+{
+  return JitArm64Aot::Diag::s_trace != nullptr;
+}
+
 const u8** JitArm64::QuantizedTable(int which)
 {
   if (m_aot)
@@ -639,6 +727,8 @@ u32 JitArm64::AotLinkSlot(u32 destination)
 
 void JitArm64::AotLink(const JitBlock& block)
 {
+  if (JitArm64Aot::Diag::s_nolink)
+    return;
   const u64 key = AotKey(block.effectiveAddress, block.feature_flags);
   if (const auto it = m_aot->link_slot_of.find(key); it != m_aot->link_slot_of.end())
     m_aot->link_table[it->second] = block.normalEntry;
@@ -939,6 +1029,8 @@ bool JitArm64::AotOpenImage(const std::string& path, std::string* why)
 // analyzer's on live memory; otherwise load stops, and interp runs it on the Cached Interpreter.
 void JitArm64::AotMiss(u32 em_address)
 {
+  if (JitArm64Aot::Diag::s_trace)
+    AotTraceBlock(em_address, m_ppc_state.downcount, &m_ppc_state);
   // A block the Cached Interpreter holds already missed the image when it was first reached
   if (m_aot_ci && m_aot_ci->AotHasBlock())
   {
@@ -956,7 +1048,9 @@ void JitArm64::AotMiss(u32 em_address)
     return;
   }
   const u64 key = AotKey(em_address, m_ppc_state.feature_flags);
-  const auto [lo, hi] = m_aot->image_blocks.equal_range(key);
+  auto [lo, hi] = m_aot->image_blocks.equal_range(key);
+  if (JitArm64Aot::Diag::s_noimage)
+    lo = hi;
   const std::vector<u32> hooks = lo == hi ? std::vector<u32>{} : AotBlockHooks();
   for (auto it = lo; it != hi; ++it)
   {
