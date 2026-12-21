@@ -480,7 +480,8 @@ protected:
                bool Rc = false);
   bool MultiplyImmediate(u32 imm, int a, int d, bool rc);
 
-  void SetFPRFIfNeeded(bool single, Arm64Gen::ARM64Reg reg);
+  // FPRF from `reg`'s value; `upper`: from the second of its two singles (PS1).
+  void SetFPRFIfNeeded(bool single, Arm64Gen::ARM64Reg reg, bool upper = false);
   void Force25BitPrecision(Arm64Gen::ARM64Reg output, Arm64Gen::ARM64Reg input);
 
   // <Fast path fault location, slow path handler location>

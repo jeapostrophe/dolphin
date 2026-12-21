@@ -23,7 +23,7 @@
 
 using namespace Arm64Gen;
 
-void JitArm64::SetFPRFIfNeeded(bool single, ARM64Reg reg)
+void JitArm64::SetFPRFIfNeeded(bool single, ARM64Reg reg, bool upper)
 {
   if (!m_fprf || !js.op->wantsFPRF)
     return;
@@ -31,7 +31,12 @@ void JitArm64::SetFPRFIfNeeded(bool single, ARM64Reg reg)
   gpr.Lock(ARM64Reg::W0, ARM64Reg::W1, ARM64Reg::W2, ARM64Reg::W3, ARM64Reg::W4, ARM64Reg::W30);
 
   const ARM64Reg routine_input_reg = single ? ARM64Reg::W0 : ARM64Reg::X0;
-  if (IsVector(reg))
+  if (upper)
+  {
+    ASSERT(single && IsVector(reg));
+    m_float_emit.UMOV(32, routine_input_reg, reg, 1);
+  }
+  else if (IsVector(reg))
   {
     m_float_emit.FMOV(routine_input_reg, single ? EncodeRegToSingle(reg) : EncodeRegToDouble(reg));
   }

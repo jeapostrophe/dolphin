@@ -548,7 +548,8 @@ void JitArm64::ps_sumX(UGeckoInstruction inst)
 
   fpr.FixSinglePrecision(d);
 
-  SetFPRFIfNeeded(true, VD);
+  // FPRF is the sum's: PS1's for ps_sum1 (Interpreter::ps_sum1)
+  SetFPRFIfNeeded(true, VD, upper);
 }
 
 void JitArm64::ps_res(UGeckoInstruction inst)
