@@ -48,8 +48,9 @@
 // AotImportResolver: pointers, calls, branches to the routines); no far code (it is emitted inline
 // and branched over); blocks linked through a table, never by patching code ("Links"); no BLR
 // optimization, fastmem, speculative constants, or gather pipe or MMIO specializations
-// (MMU::SetAotForm). A block's code is a function of its words, its feature flags, the HLE hooks
-// at its ops and its facts ("Facts") alone (sections of JitArm64_Aot.cpp).
+// (MMU::SetAotForm); a loop of two blocks that only waits has its whole turns skipped ("Waits"). A
+// block's code is a function of its words, its feature flags, the HLE hooks at its ops and its
+// facts ("Facts") alone (sections of JitArm64_Aot.cpp).
 
 #pragma once
 
@@ -198,7 +199,7 @@ struct State
   struct
   {
     u64 compiled = 0, unresolved_blocks = 0, installs = 0, misses = 0, interp_blocks = 0,
-        link_misses = 0, unlinks = 0, fact_refusals = 0;
+        link_misses = 0, unlinks = 0, fact_refusals = 0, waits = 0;
   } stats;
 };
 

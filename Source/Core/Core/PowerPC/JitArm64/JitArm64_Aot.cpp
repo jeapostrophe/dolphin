@@ -715,6 +715,192 @@ void JitArm64::AotUnlink(const JitBlock& block)
   }
 }
 
+// Waits (retro-trainer PLAN RT-135). A guest thread that polls RAM until another sets it turns a
+// loop, and until the next event nothing can end it. PPCAnalyzer's idle loops are such loops of one
+// block; this is for those of two. At the exit from this block back to the other,
+// with time left, the code reads what the loop polls again and, where it would go round once more,
+// takes at once every whole turn whose own timing checks would all pass. What is left of the
+// downcount is what those turns would have left, so the next event, interrupt and thread switch
+// land on the instruction they would have: the skip changes no result, and a run that turns the
+// loop instead (the Cached Interpreter's, for a missed block) ends in the same state.
+//
+// The loop is the path from `destination` round to this exit, through this block's start: straight
+// code up to a branch to this block's start, then the ops this block has just run. It may hold
+// lbz, lhz, lha and lwz from a register it does not write, cmpwi and cmplwi, bc, nop and, in this
+// block, b. Each block compares only what it loaded itself, and branches only on what it compared
+// itself. So a turn takes nothing from the turn before; what this block leaves of it is as it has
+// just left it; and the other block writes its own part again before the next timing check. With
+// anything else in the loop (a store, a count, a call) it is turned. Whether a load is plain RAM is
+// asked at the skip, as the load itself asks it (EmitBackpatchRoutine's page lookup).
+//
+// The path is read from this block's own words, so whether a block has a skip is a function of its
+// record, and it goes when any of those words is invalidated. A block that does not hold the other
+// block's words has none.
+//
+// Called with the guest registers flushed, the downcount (positive) in W0 and the guest code left:
+// any register but the JIT's own is free.
+void JitArm64::AotSkipWait(u32 destination)
+{
+  if (js.op->branchTo != destination || jo.memcheck || m_accurate_cpu_cache_enabled ||
+      m_enable_debugging || (m_ppc_state.feature_flags & FEATURE_FLAG_PERFMON) != 0)
+  {
+    return;
+  }
+
+  struct Compare
+  {
+    int value = -1;
+    bool is_signed = false;
+    u32 immediate = 0;
+  };
+  struct Step
+  {
+    UGeckoInstruction inst;  // a load, or a bc
+    int value = -1;          // a load's: the value it gives
+    Compare compare{};       // a bc's: what it tests
+    bool taken = false;
+  };
+  constexpr u32 MAX_OPS = 16;
+  constexpr int MAX_VALUES = 6;  // W2 to W7
+  const auto value_reg = [](int value) { return ARM64Reg::W2 + value; };
+
+  std::vector<Step> steps;
+  // The value each register, and the compare each CR field, holds of those the block being walked
+  // has made
+  std::array<int, 32> gpr_value;
+  gpr_value.fill(-1);
+  std::array<Compare, 8> compares{};
+  BitSet32 bases, written;
+  u32 cycles = 0;
+  int values = 0;
+  bool in_this_block = false;
+  u32 pc = destination;
+  for (u32 n = 0;; n++)
+  {
+    const auto end = m_code_buffer.begin() + code_block.m_num_instructions;
+    const auto op = std::find_if(m_code_buffer.begin(), end,
+                                 [pc](const PPCAnalyst::CodeOp& o) { return o.address == pc; });
+    if (n == MAX_OPS || op == end || HLE::GetHookByFunctionAddress(m_ppc_symbol_db, pc))
+      return;
+    if (pc == js.blockStart)
+    {
+      in_this_block = true;
+      gpr_value.fill(-1);
+      compares = {};
+    }
+    const UGeckoInstruction inst = op->inst;
+    // By its place, not its address: a block that branches back into itself holds an op twice, and
+    // has not come to the second as the walk does
+    const bool last = in_this_block && &*op == js.op;
+    cycles += op->opinfo->num_cycles;
+    pc += 4;
+    switch (inst.OPCD)
+    {
+    case 32:  // lwz
+    case 34:  // lbz
+    case 40:  // lhz
+    case 42:  // lha
+      if (inst.RA == 0 || values == MAX_VALUES)
+        return;
+      bases[inst.RA] = true;
+      written[inst.RD] = true;
+      gpr_value[inst.RD] = values;
+      steps.push_back({.inst = inst, .value = values++});
+      break;
+    case 10:  // cmpli
+    case 11:  // cmpi
+      if (inst.L || gpr_value[inst.RA] < 0)
+        return;
+      compares[inst.CRFD] = {gpr_value[inst.RA], inst.OPCD == 11,
+                             inst.OPCD == 11 ? static_cast<u32>(s32{inst.SIMM_16}) : inst.UIMM};
+      break;
+    case 16:  // bc
+    {
+      const Compare& compare = compares[inst.BI >> 2];
+      if ((inst.BO & BO_DONT_DECREMENT_FLAG) == 0 || (inst.BO & BO_DONT_CHECK_CONDITION) != 0 ||
+          inst.LK || (inst.BI & 3) == 3 || compare.value < 0)
+      {
+        return;
+      }
+      const bool taken = last || (!in_this_block && op->branchTo == js.blockStart);
+      steps.push_back({.inst = inst, .compare = compare, .taken = taken});
+      if (taken)
+        pc = op->branchTo;
+      break;
+    }
+    case 18:  // b
+      if (inst.LK || !in_this_block)
+        return;
+      pc = op->branchTo;
+      break;
+    default:
+      if (inst.hex != 0x60000000)  // nop
+        return;
+    }
+    if (last)
+      break;
+  }
+  if (values == 0 || (bases & written))
+    return;
+
+  // One more turn on memory as it is, into W2 and up; W0 stays the downcount
+  std::vector<FixupBranch> turn;
+  for (const Step& step : steps)
+  {
+    if (step.value >= 0)
+    {
+      const ARM64Reg value = value_reg(step.value);
+      LDR(IndexType::Unsigned, ARM64Reg::W1, PPC_REG, PPCSTATE_OFF_GPR(step.inst.RA));
+      ADDI2R(ARM64Reg::W1, ARM64Reg::W1, static_cast<u32>(s32{step.inst.SIMM_16}), ARM64Reg::W8);
+      LSR(ARM64Reg::W30, ARM64Reg::W1, PowerPC::BAT_INDEX_SHIFT);
+      LDR(ARM64Reg::X30, MEM_REG, ArithOption(ARM64Reg::W30, true));
+      turn.push_back(CBZ(ARM64Reg::X30));
+      AND(ARM64Reg::W1, ARM64Reg::W1, LogicalImm(PowerPC::BAT_PAGE_SIZE - 1, GPRSize::B32));
+      switch (step.inst.OPCD)
+      {
+      case 32:
+        LDR(value, ARM64Reg::X30, ARM64Reg::X1);
+        REV32(value, value);
+        break;
+      case 34:
+        LDRB(value, ARM64Reg::X30, ARM64Reg::X1);
+        break;
+      default:
+        LDRH(value, ARM64Reg::X30, ARM64Reg::X1);
+        REV16(value, value);
+        if (step.inst.OPCD == 42)
+          SXTH(value, value);
+      }
+    }
+    else
+    {
+      const auto& [value, is_signed, immediate] = step.compare;
+      CMPI2R(value_reg(value), immediate, ARM64Reg::W8);
+      const CCFlags met[] = {is_signed ? CC_LT : CC_LO, is_signed ? CC_GT : CC_HI, CC_EQ};
+      const CCFlags cc = met[step.inst.BI & 3];
+      // Out where the turn would leave the loop (a condition and its inverse differ in the low bit)
+      const bool stays_if_met = ((step.inst.BO & BO_BRANCH_IF_TRUE) != 0) == step.taken;
+      turn.push_back(B(stays_if_met ? static_cast<CCFlags>(cc ^ 1) : cc));
+    }
+  }
+  // The turns after which the downcount is still positive: d -> (d - 1) % cycles + 1. It only
+  // falls, so every check inside those turns passed too.
+  SUB(ARM64Reg::W0, ARM64Reg::W0, 1);
+  MOVI2R(ARM64Reg::W1, cycles);
+  UDIV(ARM64Reg::W8, ARM64Reg::W0, ARM64Reg::W1);
+  MSUB(ARM64Reg::W0, ARM64Reg::W8, ARM64Reg::W1, ARM64Reg::W0);
+  ADD(ARM64Reg::W0, ARM64Reg::W0, 1);
+  STR(IndexType::Unsigned, ARM64Reg::W0, PPC_REG, PPCSTATE_OFF(downcount));
+  for (const FixupBranch& t : turn)
+    SetJumpTarget(t);
+  m_aot->stats.waits++;
+  if (m_aot->mode == Mode::Emit)
+  {
+    fprintf(stderr, "JitArm64 AOT emit: %08x: the wait left at %08x (%08x) for %08x is skipped\n",
+            js.blockStart, js.op->address, js.op->inst.hex, destination);
+  }
+}
+
 // Facts. What a block compiles to depends, besides its words and hooks, on a few answers about the
 // machine's state when it is compiled: whether a constant address is plain RAM under the BATs (a
 // BAT change clears the JIT's blocks), and whether the block may assume its one GQR is 0 (the JIT's
@@ -1173,9 +1359,9 @@ void JitArm64::AotReport()
   fprintf(stderr,
           "JitArm64 AOT stats: %" PRIu64 " compiled (%" PRIu64 " with an unresolved host address), %" PRIu64
           " installed, %" PRIu64 " missed, %" PRIu64 " interpreted; %zu links, %" PRIu64
-          " unlinked; %" PRIu64 " image blocks whose facts did not hold\n",
+          " unlinked; %" PRIu64 " image blocks whose facts did not hold; %" PRIu64 " exits that skip a wait\n",
           s.compiled, s.unresolved_blocks, s.installs, s.misses, s.interp_blocks,
-          m_aot->link_keys.size(), s.unlinks, s.fact_refusals);
+          m_aot->link_keys.size(), s.unlinks, s.fact_refusals, s.waits);
 }
 
 void JitArm64::AotShutdown()

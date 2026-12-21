@@ -360,6 +360,7 @@ protected:
   // Links: the slot of the exits to `destination` under the current feature flags (shape assigns
   // one and logs it; emit has them from the log), and a block's slot pointed at it once installed.
   u32 AotLinkSlot(u32 destination);
+  void AotSkipWait(u32 destination);
   // Facts (JitArm64_Aot.cpp): a compile asks each through AotFact in every mode; AotFactLive is
   // the one place each is answered from the machine's state, and AotFactsHold asks it again when
   // a load installs an image's block at `ea`.

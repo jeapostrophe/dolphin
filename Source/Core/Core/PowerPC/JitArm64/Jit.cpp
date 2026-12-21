@@ -564,6 +564,7 @@ void JitArm64::WriteExit(u32 destination, bool LK, u32 exit_address_after_return
       return;
     }
     FixupBranch out_of_time = B(CC_LE);
+    AotSkipWait(destination);
     AotLoadImport(ARM64Reg::X30,
                   m_aot->link_table.get() + k / JitArm64Aot::LINKS_GROUP * JitArm64Aot::LINKS_GROUP,
                   "link_table");
