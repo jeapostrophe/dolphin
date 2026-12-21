@@ -98,6 +98,16 @@ inline bool Active()
 void Report(bool admitted, std::string detail);
 bool TakeReport(bool* admitted, std::string* detail);
 
+// What the admitted image's run has counted so far, for the frontend's log of each run's end
+// (DolphinLibretro's rt_aot_counts): the image's blocks installed, the distinct blocks it
+// lacked, and the block runs interpreted for those. False while no image is admitted. Read on
+// the CPU thread, which under an image is the frontend's (one CPU thread).
+struct Counts
+{
+  u64 installed, missed, interpreted;
+};
+bool LiveCounts(Counts* counts);
+
 // The routine entry points an image carries, in order (offsets from the image's code start): the
 // named routines (JitArm64::AotRoutines), then the quantized loads and stores, 4 tables of 8
 // (paired load, single load, paired store, single store).

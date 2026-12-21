@@ -23,6 +23,7 @@
 #include "Core/PowerPC/JitArm64/JitArm64_Aot.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cinttypes>
 #include <cstdlib>
 #include <cstring>
@@ -119,6 +120,18 @@ bool TakeReport(bool* admitted, std::string* detail)
   s_report_pending = false;
   *admitted = s_report_admitted;
   *detail = s_report_detail;
+  return true;
+}
+
+// The admitted image's state, from its admission (JitArm64::AotInit) to AotShutdown.
+static std::atomic<const State*> s_live{nullptr};
+
+bool LiveCounts(Counts* counts)
+{
+  const State* live = s_live.load();
+  if (!live)
+    return false;
+  *counts = {live->stats.installs, live->stats.misses, live->stats.interp_blocks};
   return true;
 }
 
@@ -771,6 +784,7 @@ void JitArm64::AotInit()
       fmt::format("admitted {}, {} blocks", cfg.image, m_aot->image_blocks.size());
   fprintf(stderr, "JitArm64 AOT: %s\n", admitted.c_str());
   Report(true, admitted);
+  JitArm64Aot::s_live.store(m_aot.get());
   if (cfg.mode == Mode::Interp)
     AotStartInterpreter();
   VMReport("at image load");
@@ -1045,6 +1059,7 @@ void JitArm64::AotReport()
 
 void JitArm64::AotShutdown()
 {
+  JitArm64Aot::s_live.store(nullptr);
   m_mmu.SetAotForm(false);
   AotReport();
   VMReport("at end of run");

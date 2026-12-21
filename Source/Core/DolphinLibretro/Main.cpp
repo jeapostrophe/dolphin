@@ -634,6 +634,25 @@ unsigned retro_api_version()
   return RETRO_API_VERSION;
 }
 
+// retro-trainer's frontend calls this at each run's end and logs the counts (its
+// `emulator.rs`, `AOT_COUNTS_SYMBOL`): the admitted AOT image's blocks installed, the distinct
+// blocks it lacked, and the block runs interpreted, since the game loaded. 0, and `out`
+// untouched, while no image is admitted.
+RETRO_API int rt_aot_counts(uint64_t out[3])
+{
+#ifdef _M_ARM_64
+  JitArm64Aot::Counts counts;
+  if (!JitArm64Aot::LiveCounts(&counts))
+    return 0;
+  out[0] = counts.installed;
+  out[1] = counts.missed;
+  out[2] = counts.interpreted;
+  return 1;
+#else
+  return 0;
+#endif
+}
+
 size_t retro_get_memory_size(unsigned id)
 {
   auto& memory = Core::System::GetInstance().GetMemory();
