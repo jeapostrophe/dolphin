@@ -1662,6 +1662,8 @@ void JitArm64::divwx(UGeckoInstruction inst)
 
     gpr.BindToRegister(d, d == a || d == b);
 
+    // Before the branch: to put the dividend in a register may spill another
+    ARM64Reg RA = gpr.R(a);
     ARM64Reg RB = gpr.R(b);
     ARM64Reg RD = gpr.R(d);
 
@@ -1672,7 +1674,7 @@ void JitArm64::divwx(UGeckoInstruction inst)
       CMN(RB, 1);
       overflow2 = B(CC_EQ);
     }
-    SDIV(RD, gpr.R(a), RB);
+    SDIV(RD, RA, RB);
     FixupBranch done = B();
 
     SetJumpTarget(overflow1);

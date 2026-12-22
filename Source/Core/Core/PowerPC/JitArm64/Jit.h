@@ -426,8 +426,8 @@ protected:
   std::span<const u8> AotLiveRam(u32 em_address, u32* at);
   bool AotModuleIsAt(const JitArm64Aot::Module& m, u32 base);
   // Code held once (JitArm64_AotDisc.cpp, "The shared code"): whether this compile shares it; at a
-  // site, the call, for a tail with the guest address the block leaves for; the code just emitted at
-  // `begin`, taken out of the block for the last call; and a tail whole: DISPATCHER_PC =
+  // site, the call, for a tail with the guest address the block leaves for; the code just emitted
+  // at `begin`, taken out of the block for the last call; and a tail whole: DISPATCHER_PC =
   // `destination`, then what `emit` emits, which does not come back.
   bool AotShares() const;
   void AotCallShared(std::optional<u32> destination = std::nullopt);
@@ -435,6 +435,7 @@ protected:
   template <typename Emit>
   void AotShareTail(u32 destination, Emit emit);
   [[noreturn]] void AotEmitDisc();
+  [[noreturn]] void AotCheck();
   // Space for a table of 8 quantized routines, `which` of AotQuantizedTables(): in the code, or for
   // the AOT form data outside it, so the code holds no address.
   const u8** QuantizedTable(int which);

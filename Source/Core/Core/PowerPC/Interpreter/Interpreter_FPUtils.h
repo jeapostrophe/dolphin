@@ -16,6 +16,24 @@
 
 constexpr double PPC_NAN = std::numeric_limits<double>::quiet_NaN();
 
+// Whether the NaN an invalid operation makes is the host's own (Interpreter::SetNaNsAsHost): its
+// sign is set while FPCR.AH is, the guest's non-IEEE mode, and the hardware's is not
+inline bool s_made_nan_is_the_hosts = false;
+
+inline double MadeNaN()
+{
+  if (!s_made_nan_is_the_hosts)
+    return PPC_NAN;
+  const volatile double zero = 0;
+  return zero / zero;
+}
+
+inline double ReciprocalSquareRootEstimate(double value)
+{
+  const double result = Common::ApproximateReciprocalSquareRoot(value);
+  return std::isnan(result) && !std::isnan(value) ? MadeNaN() : result;
+}
+
 // the 4 less-significand bits in FPSCR[FPRF]
 enum class FPCC
 {
@@ -164,7 +182,7 @@ inline FPResult NI_mul(PowerPC::PowerPCState& ppc_state, double a, double b)
       return result;
     }
 
-    result.value = PPC_NAN;
+    result.value = MadeNaN();
     result.SetException(ppc_state, FPSCR_VXIMZ);
     return result;
   }
@@ -207,7 +225,7 @@ inline FPResult NI_div(PowerPC::PowerPCState& ppc_state, double a, double b)
     else if (std::isinf(a) && std::isinf(b))
       result.SetException(ppc_state, FPSCR_VXIDI);
 
-    result.value = PPC_NAN;
+    result.value = MadeNaN();
     return result;
   }
 
@@ -237,7 +255,7 @@ inline FPResult NI_add(PowerPC::PowerPCState& ppc_state, double a, double b)
     }
 
     result.SetException(ppc_state, FPSCR_VXISI);
-    result.value = PPC_NAN;
+    result.value = MadeNaN();
     return result;
   }
 
@@ -270,7 +288,7 @@ inline FPResult NI_sub(PowerPC::PowerPCState& ppc_state, double a, double b)
     }
 
     result.SetException(ppc_state, FPSCR_VXISI);
-    result.value = PPC_NAN;
+    result.value = MadeNaN();
     return result;
   }
 
@@ -515,7 +533,7 @@ inline FPResult NI_madd_msub(PowerPC::PowerPCState& ppc_state, double a, double 
     }
 
     result.SetException(ppc_state, std::isnan(a * c) ? FPSCR_VXIMZ : FPSCR_VXISI);
-    result.value = PPC_NAN;
+    result.value = MadeNaN();
     return result;
   }
 

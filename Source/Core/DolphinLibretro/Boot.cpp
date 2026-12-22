@@ -59,7 +59,7 @@ static void ConfigureAot(const std::string& disc)
   {
     if (!JitArm64Aot::ParseMode(mode, &settings.mode))
     {
-      fprintf(stderr, "DOLPHIN_AOT=%s is none of shape, emit, load, interp\n", mode);
+      fprintf(stderr, "DOLPHIN_AOT=%s is none of shape, emit, load, interp, check\n", mode);
       std::exit(2);
     }
     auto env = [](const char* name) {

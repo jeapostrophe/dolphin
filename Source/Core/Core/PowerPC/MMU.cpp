@@ -189,6 +189,12 @@ static void EFB_Write(u32 data, u32 addr)
   }
 }
 
+// Whether a physical address is RAM, MEM2 or the locked cache, for an AOT check
+static bool AotIsMemory(u32 address)
+{
+  return (address >> 27) == 0 || (address >> 28) == 1 || (address >> 28) == 0xE;
+}
+
 template <XCheckTLBFlag flag, std::unsigned_integral T, bool never_translate>
 T MMU::ReadFromHardware(u32 em_address)
 {
@@ -228,6 +234,12 @@ T MMU::ReadFromHardware(u32 em_address)
     }
     em_address = translated_addr.address;
     wi = translated_addr.wi;
+  }
+
+  if (m_aot_accesses && !AotIsMemory(em_address)) [[unlikely]]
+  {
+    m_aot_accesses->to_devices.push_back({em_address, 0, sizeof(T), true});
+    return static_cast<T>(em_address * 0x9e3779b1u >> 7);
   }
 
   if (flag == XCheckTLBFlag::Read && (em_address & 0xF8000000) == 0x08000000)
@@ -355,6 +367,15 @@ void MMU::WriteToHardware(u32 em_address, const u32 data, const u32 size)
     }
     em_address = translated_addr.address;
     wi = translated_addr.wi;
+  }
+
+  if (m_aot_accesses) [[unlikely]]
+  {
+    const bool memory = AotIsMemory(em_address);
+    (memory ? m_aot_accesses->to_ram : m_aot_accesses->to_devices)
+        .push_back({em_address, size == 4 ? data : data & ((1u << (size * 8)) - 1), size});
+    if (!memory)
+      return;
   }
 
   // Check for a gather pipe write (which are not implemented through the MMIO system).

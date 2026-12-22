@@ -34,8 +34,8 @@ public:
   virtual bool SkipsNextOp(const PPCAnalyst::CodeOp* ops, bool can_merge) const = 0;
   // Whether the JIT compiles `op`, a floating-point or paired-single op that is not one of the
   // FPSCR's own (OpType DoubleFP, SingleFP or PS), itself, never falling back to the
-  // interpreter: its code then changes nothing of FPSCR but FPRF, where Interpreter's also sets
-  // the exception, FR and FI bits.
+  // interpreter: its code then changes nothing of FPSCR but FPRF (and, for the reciprocal
+  // estimates, ZX and VXSQRT), where Interpreter's also sets the other exception, FR and FI bits.
   virtual bool CompilesFloatOp(const PPCAnalyst::CodeOp& op) const = 0;
   // The CR field (0 to 7) that `op`, an integer compare or record form the JIT compiles itself,
   // leaves with its SO bit equal to its LT bit (JitArm64 stores the 64-bit difference or the

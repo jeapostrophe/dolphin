@@ -550,7 +550,7 @@ void JitArm64::mtspr(UGeckoInstruction inst)
     auto WA = gpr.GetScopedReg();
     AND(WA, RD, LogicalImm(0xFFFFFF7F, GPRSize::B32));
     STRH(IndexType::Unsigned, WA, PPC_REG, PPCSTATE_OFF(xer_stringctrl));
-    UBFM(WA, RD, XER_CA_SHIFT, XER_CA_SHIFT + 1);
+    UBFM(WA, RD, XER_CA_SHIFT, XER_CA_SHIFT);  // that bit alone: the next is OV
     STRB(IndexType::Unsigned, WA, PPC_REG, PPCSTATE_OFF(xer_ca));
     UBFM(WA, RD, XER_OV_SHIFT, 31);  // Same as WA = RD >> XER_OV_SHIFT
     STRB(IndexType::Unsigned, WA, PPC_REG, PPCSTATE_OFF(xer_so_ov));

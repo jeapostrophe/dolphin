@@ -294,13 +294,14 @@ public:
 
   static u32 Helper_Carry(u32 value1, u32 value2);
 
-  // For the Cached Interpreter that runs JitArm64's AOT misses (JitTiming.h), two things JitArm64's
-  // code does otherwise than the hardware, done its way:
+  // For the Cached Interpreter that runs JitArm64's AOT misses (JitTiming.h), three things
+  // JitArm64's code does otherwise than the hardware, done its way:
   // - psq_st of a float rounds a register that holds no single (Interpreter_LoadStorePaired.cpp);
   // - fabs, fneg, fnabs, ps_abs, ps_neg and ps_nabs without the record bit are the host's FABS and
-  //   FNEG, which leave a NaN's sign alone while FPCR.AH is set (the guest's non-IEEE mode).
+  //   FNEG, which leave a NaN's sign alone while FPCR.AH is set (the guest's non-IEEE mode);
+  // - the NaN an invalid operation makes is the host's (MadeNaN).
   void SetPairedFloatStoreRounds(bool rounds) { m_paired_float_store_rounds = rounds; }
-  void SetSignOpsByHostInstruction(bool host) { m_sign_ops_by_host_instruction = host; }
+  void SetNaNsAsHost(bool host);  // the last two
 
 private:
   void CheckExceptions();

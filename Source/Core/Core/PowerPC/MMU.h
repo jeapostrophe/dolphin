@@ -236,6 +236,20 @@ public:
   // answers the form's blocks are compiled for are facts an image checks (JitArm64_Aot.cpp).
   void SetAotForm(bool aot_form) { m_aot_form = aot_form; }
   bool IsAotForm() const { return m_aot_form; }
+  // JitArm64's AOT check (JitArm64_AotCheck.cpp): what one block's accesses that come here do.
+  // Nothing off RAM reaches a device: a read gives a value its address fixes, a write is only
+  // noted.
+  struct AotAccesses
+  {
+    struct Write
+    {
+      u32 address, data, size;  // address: physical
+      bool read = false;        // of a device: `data` is 0
+      bool operator==(const Write&) const = default;
+    };
+    std::vector<Write> to_ram, to_devices;
+  };
+  void SetAotAccesses(AotAccesses* accesses) { m_aot_accesses = accesses; }
 
   template <std::unsigned_integral T>
   T Read(const u32 address);
@@ -381,6 +395,7 @@ private:
 
   const std::unordered_map<u32, u32>* m_aot_fetch = nullptr;
   bool m_aot_form = false;
+  AotAccesses* m_aot_accesses = nullptr;
   BatTable m_ibat_table;
   BatTable m_dbat_table;
 };

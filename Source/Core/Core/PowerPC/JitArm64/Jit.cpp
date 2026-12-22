@@ -907,9 +907,8 @@ void JitArm64::WriteExceptionExit(u32 destination, bool only_external, bool alwa
 {
   if (AotShares())
   {
-    AotShareTail(destination, [&] {
-      WriteExceptionExit(DISPATCHER_PC, only_external, always_exception);
-    });
+    AotShareTail(destination,
+                 [&] { WriteExceptionExit(DISPATCHER_PC, only_external, always_exception); });
     return;
   }
   GuestAddress2R(DISPATCHER_PC, destination);
@@ -1026,6 +1025,8 @@ void JitArm64::Run()
   // emit's code cache is not executable: it compiles the log where the JIT would start running
   if (m_aot && m_aot->mode == JitArm64Aot::Mode::Emit)
     AotEmit();
+  if (m_aot && JitArm64Aot::GetSettings().mode == JitArm64Aot::Mode::Check)
+    AotCheck();
   ProtectStack();
   m_system.GetJitInterface().UpdateMembase();
 

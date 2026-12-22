@@ -96,8 +96,11 @@ static std::string s_report_detail;
 
 bool ParseMode(const char* text, Mode* mode)
 {
-  static const std::pair<const char*, Mode> modes[] = {
-      {"shape", Mode::Shape}, {"emit", Mode::Emit}, {"load", Mode::Load}, {"interp", Mode::Interp}};
+  static const std::pair<const char*, Mode> modes[] = {{"shape", Mode::Shape},
+                                                       {"emit", Mode::Emit},
+                                                       {"load", Mode::Load},
+                                                       {"interp", Mode::Interp},
+                                                       {"check", Mode::Check}};
   for (const auto& [name, m] : modes)
   {
     if (!strcmp(text, name))
@@ -932,7 +935,7 @@ void JitArm64::AotSkipWait(u32 destination)
 // pairedQuantizeAddresses and the GQR; its code checks the GQR at its start). The JIT asks each
 // through AotFact. A shape run logs the answers with the block, in the order they were asked; the
 // emit answers each from the log, so it compiles the same code; and a load installs a block only
-// where AotFactLive gives every answer again on the live state, as a compile there would have.
+// where AotFactLive gives every yes again on the live state; a no only left code out.
 bool JitArm64::AotFactLive(Fact kind, u32 a, u32 b, u32 ea) const
 {
   switch (kind)
@@ -953,10 +956,12 @@ bool JitArm64::AotFact(Fact kind, u32 a, u32 b)
   if (m_aot->from_disc)
   {
     // What an image from the disc assumes, checked where a block is installed like any fact: the
-    // cached mirror of the two RAMs is plain RAM, and GQR0 holds 0 (the SDK's float quantizer), no
+    // cached mirror of the two RAMs is plain RAM (nothing is with translation off:
+    // MMU::IsOptimizableRAMAddress), and GQR0 holds 0 (the SDK's float quantizer), no
     // other
-    answer = kind == Fact::Ram ? (a >= 0x80000000 && a + (b >> 3) <= 0x81800000) ||
-                                     (a >= 0x90000000 && a + (b >> 3) <= 0x94000000) :
+    answer = kind == Fact::Ram ? (m_ppc_state.feature_flags & FEATURE_FLAG_MSR_DR) != 0 &&
+                                     ((a >= 0x80000000 && a + (b >> 3) <= 0x81800000) ||
+                                      (a >= 0x90000000 && a + (b >> 3) <= 0x94000000)) :
                                  code_block.m_gqr_used.Count() == 1 && code_block.m_gqr_used[0] &&
                                      !code_block.m_gqr_modified[0];
   }
@@ -985,8 +990,9 @@ bool JitArm64::AotFactsHold(std::span<const u32> facts, u32 ea) const
 {
   for (size_t i = 0; i + 4 <= facts.size(); i += 4)
   {
+    // A fact answered no asks for nothing: the code compiled without it is right either way
     const u32* f = &facts[i];
-    if (AotFactLive(static_cast<Fact>(f[0]), f[1], f[2], ea) != (f[3] != 0))
+    if (f[3] != 0 && !AotFactLive(static_cast<Fact>(f[0]), f[1], f[2], ea))
       return false;
   }
   return true;
@@ -1046,7 +1052,7 @@ void JitArm64::AotInit()
 {
   const Settings& cfg = GetSettings();
   m_aot = std::make_unique<State>();
-  m_aot->mode = cfg.mode;
+  m_aot->mode = cfg.mode == Mode::Check ? Mode::Interp : cfg.mode;  // a check runs an interp
 
   // No fastmem arena (InitFastmemArena is not called), so no fastmem (JitBase::RefreshConfig)
   jo.fastmem_arena = false;
@@ -1127,7 +1133,7 @@ void JitArm64::AotInit()
   fprintf(stderr, "JitArm64 AOT: %s\n", admitted.c_str());
   Report(true, admitted);
   JitArm64Aot::s_live.store(m_aot.get());
-  if (cfg.mode == Mode::Interp)
+  if (cfg.mode == Mode::Interp || cfg.mode == Mode::Check)
     AotStartInterpreter();
   VMReport("at image load");
 }

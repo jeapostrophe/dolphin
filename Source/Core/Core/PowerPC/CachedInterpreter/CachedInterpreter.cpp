@@ -4,6 +4,7 @@
 #include "Core/PowerPC/CachedInterpreter/CachedInterpreter.h"
 
 #include <algorithm>
+#include <cmath>
 #include <span>
 #include <sstream>
 #include <utility>
@@ -47,8 +48,7 @@ void CachedInterpreter::Init()
     analyzer.SetOption(PPCAnalyst::PPCAnalyzer::OPTION_CARRY_MERGE);
     analyzer.SetOption(PPCAnalyst::PPCAnalyzer::OPTION_BRANCH_FOLLOW);
     m_system.GetInterpreter().SetPairedFloatStoreRounds(m_jit_timing->RoundsPairedFloatStores());
-    m_system.GetInterpreter().SetSignOpsByHostInstruction(
-        m_jit_timing->SignOpsByHostInstruction());
+    m_system.GetInterpreter().SetNaNsAsHost(m_jit_timing->SignOpsByHostInstruction());
   }
 
   m_block_cache.Init();
@@ -63,7 +63,7 @@ void CachedInterpreter::Shutdown()
   if (m_jit_timing)
   {
     m_system.GetInterpreter().SetPairedFloatStoreRounds(false);
-    m_system.GetInterpreter().SetSignOpsByHostInstruction(false);
+    m_system.GetInterpreter().SetNaNsAsHost(false);
   }
   m_block_cache.Shutdown();
 }
@@ -220,13 +220,26 @@ s32 CachedInterpreter::Interpret(PowerPC::PowerPCState& ppc_state,
 }
 
 // An op JitArm64 compiles itself (JitTiming::CompilesFloatOp): its code sets FPRF and no other
-// bit of FPSCR.
+// bit of FPSCR, but for the reciprocal estimates' (JitAsm.cpp): a zero's ZX and a negative root's
+// VXSQRT, each with FX where it was not set. GenerateFrsqrte raises no VXSQRT at -2 and below,
+// infinity aside.
 s32 CachedInterpreter::InterpretKeepingFPSCR(PowerPC::PowerPCState& ppc_state,
                                              const InterpretOperands& operands)
 {
   const u32 before = ppc_state.fpscr.Hex;
+  const auto& operand = ppc_state.ps[operands.inst.FB];
+  const auto raises_root = [](double value) {
+    return value < 0 && (value > -2 || std::isinf(value));
+  };
+  const bool root = raises_root(operand.PS0AsDouble()) ||
+                    (operands.inst.OPCD == 4 && raises_root(operand.PS1AsDouble()));
   operands.func(operands.interpreter, operands.inst);
-  ppc_state.fpscr.Hex = (before & ~FPRF_MASK) | (ppc_state.fpscr.Hex & FPRF_MASK);
+  const u32 after = ppc_state.fpscr.Hex;
+  ppc_state.fpscr.Hex = (before & ~FPRF_MASK) | (after & FPRF_MASK);
+  const bool estimate = operands.inst.SUBOP5 == 24 || operands.inst.SUBOP5 == 26;
+  if (const u32 raised = after & ~before & (FPSCR_ZX | (root ? FPSCR_VXSQRT : 0));
+      estimate && raised)
+    ppc_state.fpscr.Hex |= FPSCR_FX | raised;
   return sizeof(AnyCallback) + sizeof(operands);
 }
 
@@ -531,11 +544,16 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
         }
       }
 
-      if (op.branchIsIdleLoop)
+      // A `b` the analyzer followed: JitArm64 compiles it to no exit, and so not to an idle one
+      // either. A bc that always branches it does exit at.
+      const bool followed =
+          m_jit_timing && op.canEndBlock && js.instructionsLeft > 0 && op.inst.OPCD == 18;
+      const bool idle = op.branchIsIdleLoop && !followed;
+      if (idle)
         Write(CheckIdle, {m_system.GetCoreTiming(), js.blockStart});
       const JitTiming::Exit exit_kind =
           m_jit_timing && op.canEndBlock ?
-              (op.branchIsIdleLoop ? JitTiming::Exit::Exceptions : m_jit_timing->ExitAfter(op)) :
+              (idle ? JitTiming::Exit::Exceptions : m_jit_timing->ExitAfter(op)) :
               JitTiming::Exit::Plain;
       if (exit_kind != JitTiming::Exit::Plain)
       {
@@ -552,10 +570,8 @@ bool CachedInterpreter::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
       }
       else if (op.canEndBlock && m_jit_timing && js.instructionsLeft > 0)
       {
-        // Not the block's last op: an unconditional branch here is one the analyzer followed,
-        // which JitArm64 compiles to no exit at all; anything else (a conditional branch, a trap)
-        // leaves the block only where it went elsewhere than the next word.
-        const bool followed = op.inst.OPCD == 18 || (op.inst.OPCD == 16 && (op.inst.BO & 0x14) == 0x14);
+        // Not the block's last op: unless followed (a conditional branch, a trap), it leaves the
+        // block only where it went elsewhere than the next word.
         if (!followed)
         {
           Write(EndBlockIfBranched,
