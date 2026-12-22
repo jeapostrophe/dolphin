@@ -544,6 +544,24 @@ void JitArm64::MSRUpdated(ARM64Reg msr)
   SetJumpTarget(dr_unset);
 }
 
+template <typename Emit>
+void JitArm64::AotShareTail(u32 destination, Emit emit)
+{
+  AotLeaves(destination);
+  const std::optional<u32> offset = AotUnitOffset(destination);
+  AotCallShared(offset.value_or(destination));
+  const u8* const begin = GetCodePtr();
+  LDR(IndexType::Unsigned, DISPATCHER_PC, ARM64Reg::X30, 0);
+  if (offset)
+  {
+    LDR(IndexType::Unsigned, ARM64Reg::W30, PPC_REG,
+        PPCSTATE_OFF(aot_module_base) + 4 * static_cast<u32>(m_aot->unit_module));
+    ADD(DISPATCHER_PC, DISPATCHER_PC, ARM64Reg::W30);
+  }
+  emit();
+  AotTakeShared(begin);
+}
+
 void JitArm64::WriteExit(u32 destination, bool LK, u32 exit_address_after_return,
                          ARM64Reg exit_address_after_return_reg)
 {
@@ -575,6 +593,11 @@ void JitArm64::WriteExit(u32 destination, bool LK, u32 exit_address_after_return
     LDR(IndexType::Unsigned, ARM64Reg::X30, ARM64Reg::X30, k % JitArm64Aot::LINKS_GROUP * 8);
     BR(ARM64Reg::X30);
     SetJumpTarget(out_of_time);
+    if (AotShares())
+    {
+      AotShareTail(destination, [&] { B(do_timing); });
+      return;
+    }
     GuestAddress2R(DISPATCHER_PC, destination);
     B(do_timing);
     return;
@@ -882,6 +905,13 @@ void JitArm64::WriteBLRExit(Arm64Gen::ARM64Reg dest)
 
 void JitArm64::WriteExceptionExit(u32 destination, bool only_external, bool always_exception)
 {
+  if (AotShares())
+  {
+    AotShareTail(destination, [&] {
+      WriteExceptionExit(DISPATCHER_PC, only_external, always_exception);
+    });
+    return;
+  }
   GuestAddress2R(DISPATCHER_PC, destination);
   WriteExceptionExit(DISPATCHER_PC, only_external, always_exception);
 }
@@ -1137,7 +1167,7 @@ void JitArm64::Jit(u32 em_address, bool clear_cache_and_retry_on_failure)
       m_aot->facts.clear();
       m_aot->unhandled_in_unit = 0;
       m_aot->leaves.clear();
-      m_aot->slow_calls.clear();
+      m_aot->shared_calls.clear();
     }
 
     JitBlock* b = blocks.AllocateBlock(em_address);
@@ -1475,21 +1505,37 @@ bool JitArm64::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
           LDR(IndexType::Unsigned, WA, PPC_REG, PPCSTATE_OFF(msr));
           b1 = TBNZ(WA, 13);  // Test FP enabled bit
 
-          FixupBranch far_addr = B();
-          SwitchToFarCode();
-          SetJumpTarget(far_addr);
+          const auto raise = [&](ARM64Reg reg) {
+            LDR(IndexType::Unsigned, reg, PPC_REG, PPCSTATE_OFF(Exceptions));
+            ORR(reg, reg, LogicalImm(EXCEPTION_FPU_UNAVAILABLE, GPRSize::B32));
+            STR(IndexType::Unsigned, reg, PPC_REG, PPCSTATE_OFF(Exceptions));
+          };
+          if (AotShares())
+          {
+            gpr.Flush(FlushMode::MaintainState, WA);
+            fpr.Flush(FlushMode::MaintainState, ARM64Reg::INVALID_REG);
+            AotShareTail(js.compilerPC, [&] {
+              raise(ARM64Reg::W0);
+              WriteExceptionExit(DISPATCHER_PC, false, true);
+            });
+          }
+          else
+          {
+            FixupBranch far_addr = B();
+            SwitchToFarCode();
+            SetJumpTarget(far_addr);
 
-          gpr.Flush(FlushMode::MaintainState, WA);
-          fpr.Flush(FlushMode::MaintainState, ARM64Reg::INVALID_REG);
-
-          LDR(IndexType::Unsigned, WA, PPC_REG, PPCSTATE_OFF(Exceptions));
-          ORR(WA, WA, LogicalImm(EXCEPTION_FPU_UNAVAILABLE, GPRSize::B32));
-          STR(IndexType::Unsigned, WA, PPC_REG, PPCSTATE_OFF(Exceptions));
+            gpr.Flush(FlushMode::MaintainState, WA);
+            fpr.Flush(FlushMode::MaintainState, ARM64Reg::INVALID_REG);
+            raise(WA);
+          }
         }
 
-        WriteExceptionExit(js.compilerPC, false, true);
-
-        SwitchToNearCode();
+        if (!AotShares())
+        {
+          WriteExceptionExit(js.compilerPC, false, true);
+          SwitchToNearCode();
+        }
 
         SetJumpTarget(b1);
 

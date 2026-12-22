@@ -31,16 +31,19 @@
 // are the files', the block it forms is the one compiled. A load reads the links, the relocations
 // and the anchors, and searches the rest in place.
 //
-// The slow paths. What a load or store does off plain RAM (about 13 instructions, 45% of the code
-// when each site held its own) is held once for all the sites it is the same for. A site calls it,
-// branches past the fast path, and then holds its guest address (in a module, its offset), which
-// the path makes the PC. A call reaches 128 MB, so an island of the paths follows each ISLAND_EVERY
-// bytes of blocks, and the last blocks, with those the blocks before it call.
+// The shared code. Three things a block holds at many sites, and seldom or never runs, are in the
+// image once for all the sites they are the same for: what a load or store does off plain RAM,
+// which the site calls and which returns; and two ends of a block, which it calls and which do not:
+// out of time at an exit, and an exception raised. After the call to an end the site holds the
+// guest address the block leaves for (in a module, its offset). A call reaches 128 MB, so an island
+// of the pieces follows each ISLAND_EVERY bytes of blocks, and the last blocks, with those the
+// blocks before it call.
 //
 // The checks. No image is written unless every address in the code that a block links to and every
 // word of the code is in a block (padding aside), no block runs off the end of its code file, none
-// failed to compile or holds a host address, and each module block is the same machine code, slow
-// path calls, facts and links for two bases. A link to where the game has no code at all is named.
+// failed to compile or holds a host address, and each module block is the same machine code, calls
+// to shared code, facts and links for two bases. A link to where the game has no code at all is
+// named.
 
 #include "Core/PowerPC/JitArm64/JitArm64_Aot.h"
 
@@ -578,42 +581,29 @@ std::vector<u32> MakeAnchors(const std::vector<Module>& modules, const std::vect
 }
 }  // namespace
 
-bool JitArm64::AotSharesSlowPaths() const
+bool JitArm64::AotShares() const
 {
   return m_aot && m_aot->from_disc;
 }
 
-void JitArm64::AotCallSlowPath()
+void JitArm64::AotCallShared(std::optional<u32> destination)
 {
-  const std::optional<u32> offset = AotUnitOffset(js.compilerPC);
-  m_aot->slow_calls.push_back({static_cast<u32>(GetCodePtr() - js.curBlock->normalEntry), 0,
-                               offset.value_or(js.compilerPC)});
-  BRK(102);  // the call, written once the path has its place
+  m_aot->shared_calls.push_back(
+      {static_cast<u32>(GetCodePtr() - js.curBlock->normalEntry), 0, destination});
+  // written once the piece has its place
+  BRK(102);
+  if (destination)
+    BRK(102);
 }
 
-void JitArm64::AotSlowPathStoresPC()
+void JitArm64::AotTakeShared(const u8* begin)
 {
-  // W0 is free: the fast path's offset, which this path does not take
-  LDR(IndexType::Unsigned, ARM64Reg::W0, ARM64Reg::X30, 4);
-  if (AotUnitOffset(js.compilerPC))
-  {
-    LDR(IndexType::Unsigned, ARM64Reg::W30, PPC_REG,
-        PPCSTATE_OFF(aot_module_base) + 4 * static_cast<u32>(m_aot->unit_module));
-    ADD(ARM64Reg::W0, ARM64Reg::W0, ARM64Reg::W30);
-  }
-  STR(IndexType::Unsigned, ARM64Reg::W0, PPC_REG, PPCSTATE_OFF(pc));
-}
-
-void JitArm64::AotTakeSlowPath(const u8* begin)
-{
-  RET(ARM64Reg::X30);
-  std::vector<u8> path(begin, GetCodePtr());
+  std::vector<u8> piece(begin, GetCodePtr());
   SetCodePtrUnsafe(const_cast<u8*>(begin), GetWritableCodeEnd(), HasWriteFailed());
-  const auto [it, fresh] =
-      m_aot->slow_path_of.emplace(path, static_cast<u32>(m_aot->slow_paths.size()));
+  const auto [it, fresh] = m_aot->shared_of.emplace(piece, static_cast<u32>(m_aot->shared.size()));
   if (fresh)
-    m_aot->slow_paths.push_back(std::move(path));
-  m_aot->slow_calls.back().path = it->second;
+    m_aot->shared.push_back(std::move(piece));
+  m_aot->shared_calls.back().piece = it->second;
 }
 
 void JitArm64::AotEmitDisc()
@@ -643,7 +633,7 @@ void JitArm64::AotEmitDisc()
     std::vector<u8> code;
     std::vector<u32> ops, facts;  // each op's address, its offset inside the module being compiled
     bool ends_in_rfi = false;
-    std::vector<State::SlowCall> calls;
+    std::vector<State::SharedCall> calls;
     bool operator==(const Compiled&) const = default;
   };
   // One block, its space freed; an op inside the module being compiled is named by its offset
@@ -661,7 +651,7 @@ void JitArm64::AotEmitDisc()
     unhandled += m_aot->unhandled_in_unit != 0;
     out->code.assign(b->normalEntry, b->near_end);
     out->facts = m_aot->facts;
-    out->calls = m_aot->slow_calls;
+    out->calls = m_aot->shared_calls;
     out->ops.clear();
     for (u32 i = 0; i < code_block.m_num_instructions; i++)
     {
@@ -673,31 +663,32 @@ void JitArm64::AotEmitDisc()
     EraseSingleBlock(*b);
     return true;
   };
-  // The slow path calls of the blocks since the last island, and the island
-  std::vector<State::SlowCall> calls;
-  size_t island_at = 0, slow_bytes = 0;
+  // The calls to shared code of the blocks since the last island, and the island
+  std::vector<State::SharedCall> calls;
+  size_t island_at = 0, shared_bytes = 0;
   const auto put_word = [&code](size_t at, u32 word) { memcpy(&code[at], &word, 4); };
   const auto island = [&] {
     std::map<u32, size_t> placed;
-    for (const State::SlowCall& call : calls)
+    for (const State::SharedCall& call : calls)
     {
-      const auto [it, fresh] = placed.emplace(call.path, code.size());
+      const auto [it, fresh] = placed.emplace(call.piece, code.size());
       if (fresh)
       {
-        const std::vector<u8>& path = m_aot->slow_paths[call.path];
-        code.insert(code.end(), path.begin(), path.end());
-        slow_bytes += path.size();
+        const std::vector<u8>& piece = m_aot->shared[call.piece];
+        code.insert(code.end(), piece.begin(), piece.end());
+        shared_bytes += piece.size();
       }
       const s64 distance = static_cast<s64>(it->second) - call.at;
       ASSERT(distance > 0 && distance < 1 << 27);
       put_word(call.at, 0x94000000 | static_cast<u32>(distance >> 2));  // BL
-      put_word(call.at + 8, call.pc);
+      if (call.destination)
+        put_word(call.at + 4, *call.destination);
     }
     calls.clear();
     island_at = code.size();
   };
   const auto add = [&](u32 ea, u32 flags, const Compiled& c) {
-    for (State::SlowCall call : c.calls)
+    for (State::SharedCall call : c.calls)
     {
       call.at += static_cast<u32>(code.size());
       calls.push_back(call);
@@ -852,7 +843,7 @@ void JitArm64::AotEmitDisc()
                 "JitArm64 AOT emit: module %u, offset %x: not the same for two bases (%s, +%zx)\n",
                 n, offset,
                 block.code != other.code   ? "code" :
-                block.calls != other.calls ? "slow paths" :
+                block.calls != other.calls ? "shared code" :
                                              "ops or facts",
                 at);
       }
@@ -982,8 +973,8 @@ void JitArm64::AotEmitDisc()
       nblocks, code.size(), m_aot->link_keys.size(), full ? " (the table is full)" : "", nowhere,
       holes, failed, unresolved, unhandled, differs,
       std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
-  fprintf(stderr, "JitArm64 AOT emit: %zu distinct slow paths, %zu bytes in the image\n",
-          m_aot->slow_paths.size(), slow_bytes);
+  fprintf(stderr, "JitArm64 AOT emit: %zu distinct pieces of shared code, %zu bytes in the image\n",
+          m_aot->shared.size(), shared_bytes);
   if (!bad)
     AotWriteImage(code, meta);
   fflush(stderr);

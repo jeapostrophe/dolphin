@@ -310,6 +310,9 @@ void JitInterface::CompileExceptionCheck(ExceptionType type)
 {
   if (!m_jit)
     return;
+  // JitArm64's AOT form compiles in no check of the gather pipe, wherever it is written
+  if (type == ExceptionType::FIFOWrite && m_jit->IsAotForm())
+    return;
 
   std::unordered_set<u32>* exception_addresses = nullptr;
 
