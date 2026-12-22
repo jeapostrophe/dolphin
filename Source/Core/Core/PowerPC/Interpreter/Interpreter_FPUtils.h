@@ -16,8 +16,9 @@
 
 constexpr double PPC_NAN = std::numeric_limits<double>::quiet_NaN();
 
-// Whether the NaN an invalid operation makes is the host's own (Interpreter::SetNaNsAsHost): its
-// sign is set while FPCR.AH is, the guest's non-IEEE mode, and the hardware's is not
+// Whether the NaN an invalid operation makes is the host's own, as an op JitArm64 compiles has it
+// (CachedInterpreter::InterpretKeepingFPSCR sets it, for that op alone): its sign is set while
+// FPCR.AH is, the guest's non-IEEE mode, and the hardware's is not
 inline bool s_made_nan_is_the_hosts = false;
 
 inline double MadeNaN()

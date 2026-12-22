@@ -22,6 +22,7 @@
 #include "Core/Host.h"
 #include "Core/PowerPC/Gekko.h"
 #include "Core/PowerPC/Interpreter/Interpreter.h"
+#include "Core/PowerPC/Interpreter/Interpreter_FPUtils.h"
 #include "Core/PowerPC/Jit64Common/Jit64Constants.h"
 #include "Core/PowerPC/PPCAnalyst.h"
 #include "Core/PowerPC/PowerPC.h"
@@ -48,7 +49,7 @@ void CachedInterpreter::Init()
     analyzer.SetOption(PPCAnalyst::PPCAnalyzer::OPTION_CARRY_MERGE);
     analyzer.SetOption(PPCAnalyst::PPCAnalyzer::OPTION_BRANCH_FOLLOW);
     m_system.GetInterpreter().SetPairedFloatStoreRounds(m_jit_timing->RoundsPairedFloatStores());
-    m_system.GetInterpreter().SetNaNsAsHost(m_jit_timing->SignOpsByHostInstruction());
+    m_system.GetInterpreter().SetSignOpsByHostInstruction(m_jit_timing->SignOpsByHostInstruction());
   }
 
   m_block_cache.Init();
@@ -63,7 +64,7 @@ void CachedInterpreter::Shutdown()
   if (m_jit_timing)
   {
     m_system.GetInterpreter().SetPairedFloatStoreRounds(false);
-    m_system.GetInterpreter().SetNaNsAsHost(false);
+    m_system.GetInterpreter().SetSignOpsByHostInstruction(false);
   }
   m_block_cache.Shutdown();
 }
@@ -222,7 +223,7 @@ s32 CachedInterpreter::Interpret(PowerPC::PowerPCState& ppc_state,
 // An op JitArm64 compiles itself (JitTiming::CompilesFloatOp): its code sets FPRF and no other
 // bit of FPSCR, but for the reciprocal estimates' (JitAsm.cpp): a zero's ZX and a negative root's
 // VXSQRT, each with FX where it was not set. GenerateFrsqrte raises no VXSQRT at -2 and below,
-// infinity aside.
+// infinity aside. A NaN the op makes is the host's.
 s32 CachedInterpreter::InterpretKeepingFPSCR(PowerPC::PowerPCState& ppc_state,
                                              const InterpretOperands& operands)
 {
@@ -233,7 +234,9 @@ s32 CachedInterpreter::InterpretKeepingFPSCR(PowerPC::PowerPCState& ppc_state,
   };
   const bool root = raises_root(operand.PS0AsDouble()) ||
                     (operands.inst.OPCD == 4 && raises_root(operand.PS1AsDouble()));
+  s_made_nan_is_the_hosts = true;
   operands.func(operands.interpreter, operands.inst);
+  s_made_nan_is_the_hosts = false;
   const u32 after = ppc_state.fpscr.Hex;
   ppc_state.fpscr.Hex = (before & ~FPRF_MASK) | (after & FPRF_MASK);
   const bool estimate = operands.inst.SUBOP5 == 24 || operands.inst.SUBOP5 == 26;

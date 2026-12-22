@@ -359,6 +359,10 @@ static bool SafeCopyFromEmu(Memory::MemoryManager& memory, u8* destination, u32 
 
 static GuestSocket socket_(int af, int type, int protocol)
 {
+#ifdef __LIBRETRO__
+  return INVALID_GUEST_SOCKET;  // the core contacts nobody (HttpRequest::Impl::Fetch)
+#endif
+
   const auto guest_socket = GetAvailableGuestSocket();
   if (guest_socket == INVALID_GUEST_SOCKET)
     return INVALID_GUEST_SOCKET;

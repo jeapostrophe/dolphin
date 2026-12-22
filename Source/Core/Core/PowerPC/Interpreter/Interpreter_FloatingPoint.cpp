@@ -261,12 +261,6 @@ void Interpreter::fmrx(Interpreter& interpreter, UGeckoInstruction inst)
     ppc_state.UpdateCR1();
 }
 
-void Interpreter::SetNaNsAsHost(bool host)
-{
-  m_sign_ops_by_host_instruction = host;
-  s_made_nan_is_the_hosts = host;
-}
-
 void Interpreter::fabsx(Interpreter& interpreter, UGeckoInstruction inst)
 {
   auto& ppc_state = interpreter.m_ppc_state;

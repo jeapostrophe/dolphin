@@ -245,10 +245,18 @@ public:
     {
       u32 address, data, size;  // address: physical
       bool read = false;        // of a device: `data` is 0
-      bool operator==(const Write&) const = default;
+      bool single = false;      // the interpreter's psq_st of floats
+      u32 before = 0;           // what RAM held there
     };
     std::vector<Write> to_ram, to_devices;
+    bool storing_singles = false;
   };
+  // Marks the writes that follow as Write::single, or no longer
+  void SetAotStoringSingles(bool singles)
+  {
+    if (m_aot_accesses) [[unlikely]]
+      m_aot_accesses->storing_singles = singles;
+  }
   void SetAotAccesses(AotAccesses* accesses) { m_aot_accesses = accesses; }
 
   template <std::unsigned_integral T>

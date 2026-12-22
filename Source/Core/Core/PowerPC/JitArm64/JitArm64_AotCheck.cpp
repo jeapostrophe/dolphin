@@ -15,8 +15,8 @@
 // dispatcher and the skipped waits. What the interpreter writes goes through the MMU, which lists
 // it; the block writes RAM itself, so it is compared where the interpreter wrote, and all of memory
 // is compared with its first contents every SWEEP_EVERY trials, which is what finds a write the
-// interpreter did not make. A device's register is read as a function of its address, and the
-// reads and writes are compared in order.
+// interpreter did not make (or its own next write there, whichever is first). A device's register
+// is read as a function of its address, and the reads and writes are compared in order.
 //
 // Left out, each counted. A trial in which the interpreter raises an alignment exception, which
 // JitArm64 never does, and one whose first difference is a denormal single that one side has as 0
@@ -37,6 +37,7 @@
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <fmt/ranges.h>
@@ -265,25 +266,33 @@ void JitArm64::AotCheck()
 
   PowerPC::MMU::AotAccesses accesses;
   m_mmu.SetAotAccesses(&accesses);
-  std::vector<std::pair<u8*, u32>> written;  // where, by host address, and how much
+  struct Written
+  {
+    u8* at;
+    u32 size, before;
+    bool single;
+  };
+  std::vector<Written> written;  // the interpreter's writes to RAM, by host address
   const auto place = [&](const PowerPC::MMU::AotAccesses::Write& w) -> u8* {
     const std::span<u8> bank = banks[bank_of(w.address)];
     const u32 at = w.address & (bank_of(w.address) == 0 ? memory.GetRamMask() : 0x0fffffff);
     return at + w.size <= bank.size() ? &bank[at] : nullptr;
   };
+  const auto first_at = [&](const u8* at) -> const u8* {
+    for (size_t b = 0; b < banks.size(); b++)
+      if (at >= banks[b].data() && at < banks[b].data() + banks[b].size())
+        return &first[b][at - banks[b].data()];
+    return at;
+  };
   const auto take = [&](Side* side) {
     side->state.assign(reinterpret_cast<const u8*>(&ppc),
                        reinterpret_cast<const u8*>(&ppc) + STATE_SIZE);
     side->memory.clear();
-    for (const auto& [at, size] : written)
-      side->memory.insert(side->memory.end(), at, at + size);
+    for (const Written& w : written)
+      side->memory.insert(side->memory.end(), w.at, w.at + w.size);
     side->to_devices = accesses.to_devices;
-    for (const auto& [at, size] : written)
-    {
-      for (size_t b = 0; b < banks.size(); b++)
-        if (at >= banks[b].data() && at < banks[b].data() + banks[b].size())
-          memcpy(at, &first[b][at - banks[b].data()], size);
-    }
+    for (const Written& w : written)
+      memcpy(w.at, first_at(w.at), w.size);
     accesses = {};
   };
 
@@ -317,11 +326,18 @@ void JitArm64::AotCheck()
     {
       const size_t at =
           std::ranges::mismatch(image.memory, interp.memory).in1 - image.memory.begin();
-      // the word that holds the byte: writes are of any size, so it may start at any of four places
-      for (size_t word = at < 3 ? 0 : at - 3; word <= at && word + 4 <= interp.memory.size();
-           word++)
-        if (OddFloats(Common::swap32(&image.memory[word]), Common::swap32(&interp.memory[word])))
-          return std::string(ODD_FLOAT);
+      size_t word = 0;
+      for (const Written& w : written)
+      {
+        if (at < word + w.size)
+        {
+          if (w.single && w.size == 4 &&
+              OddFloats(Common::swap32(&image.memory[word]), Common::swap32(&interp.memory[word])))
+            return std::string(ODD_FLOAT);
+          break;
+        }
+        word += w.size;
+      }
       const size_t from = at < 4 ? 0 : (at & ~size_t{3}) - 4;
       const auto text = [&](const std::vector<u8>& bytes) {
         return fmt::format("{:02x}", fmt::join(std::span(bytes).subspan(from).first(
@@ -335,10 +351,16 @@ void JitArm64::AotCheck()
       if (a->gpr[i] != b->gpr[i])
         return fmt::format("gpr: r{} {:08x}, interpreter {:08x}, at {:08x}", i, a->gpr[i],
                            b->gpr[i], a->pc);
-    if (image.to_devices != interp.to_devices)
+    using Access = PowerPC::MMU::AotAccesses::Write;
+    const auto same_place = [](const Access& x, const Access& y) {
+      return x.address == y.address && x.size == y.size && x.read == y.read;
+    };
+    if (const auto [ours, theirs] = std::ranges::mismatch(
+            image.to_devices, interp.to_devices,
+            [&](const Access& x, const Access& y) { return same_place(x, y) && x.data == y.data; });
+        ours != image.to_devices.end() || theirs != interp.to_devices.end())
     {
-      const size_t at =
-          std::ranges::mismatch(image.to_devices, interp.to_devices).in1 - image.to_devices.begin();
+      const size_t at = ours - image.to_devices.begin();
       const auto text = [at](const auto& writes) {
         return at < writes.size() ?
                    fmt::format("{} {:08x} = {:x} ({})", writes[at].read ? "read" : "write",
@@ -346,7 +368,7 @@ void JitArm64::AotCheck()
                    std::string("none");
       };
       if (at < image.to_devices.size() && at < interp.to_devices.size() &&
-          OddFloats(image.to_devices[at].data, interp.to_devices[at].data))
+          same_place(*ours, *theirs) && theirs->single && OddFloats(ours->data, theirs->data))
         return std::string(ODD_FLOAT);
       return fmt::format("devices: access {}: {}, interpreter {}", at, text(image.to_devices),
                          text(interp.to_devices));
@@ -476,7 +498,23 @@ void JitArm64::AotCheck()
       written.clear();
       for (const auto& w : accesses.to_ram)
         if (u8* const at = place(w))
-          written.emplace_back(at, w.size);
+          written.push_back({at, w.size, w.before, w.single});
+      // What the image of an earlier trial wrote and nobody has seen, before take() covers it: the
+      // interpreter's first write to a place found other than the first contents there
+      std::unordered_set<const u8*> seen;
+      for (const Written& w : written)
+      {
+        for (u32 i = 0; i < w.size; i++)
+        {
+          if (seen.insert(w.at + i).second &&
+              static_cast<u8>(w.before >> 8 * (w.size - 1 - i)) != *first_at(w.at + i))
+          {
+            fprintf(stderr,
+                    "JitArm64 AOT check: before %08x, a write the interpreter did not make\n", ea);
+            strays++;
+          }
+        }
+      }
       take(&interp);
       misaligned += unaligned;
       left += leaves && !unaligned;

@@ -372,10 +372,17 @@ void MMU::WriteToHardware(u32 em_address, const u32 data, const u32 size)
   if (m_aot_accesses) [[unlikely]]
   {
     const bool memory = AotIsMemory(em_address);
-    (memory ? m_aot_accesses->to_ram : m_aot_accesses->to_devices)
-        .push_back({em_address, size == 4 ? data : data & ((1u << (size * 8)) - 1), size});
+    AotAccesses::Write write{em_address, size == 4 ? data : data & ((1u << (size * 8)) - 1), size};
+    write.single = m_aot_accesses->storing_singles;
     if (!memory)
+    {
+      m_aot_accesses->to_devices.push_back(write);
       return;
+    }
+    for (u32 i = 0; i < size; i++)
+      write.before = write.before << 8 |
+                     ReadFromHardware<XCheckTLBFlag::NoException, u8, true>(em_address + i);
+    m_aot_accesses->to_ram.push_back(write);
   }
 
   // Check for a gather pipe write (which are not implemented through the MMIO system).

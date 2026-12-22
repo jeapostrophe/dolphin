@@ -172,6 +172,7 @@ static void Helper_Quantize(PowerPC::MMU& mmu, const PowerPC::PowerPCState* ppcs
   {
     const u32 conv_ps0 = FloatStoreBits(ps0, rounds);
 
+    mmu.SetAotStoringSingles(true);
     if (instW != 0)
     {
       WriteUnpaired<u32>(mmu, conv_ps0, addr);
@@ -182,6 +183,7 @@ static void Helper_Quantize(PowerPC::MMU& mmu, const PowerPC::PowerPCState* ppcs
 
       WritePair<u32>(mmu, conv_ps0, conv_ps1, addr);
     }
+    mmu.SetAotStoringSingles(false);
     break;
   }
 
