@@ -326,18 +326,29 @@ void JitArm64::AotCheck()
     {
       const size_t at =
           std::ranges::mismatch(image.memory, interp.memory).in1 - image.memory.begin();
-      size_t word = 0;
+      // What the last write to that byte was, and the word it wrote
+      size_t offset = 0, word = 0;
+      const u8* byte = nullptr;
       for (const Written& w : written)
       {
-        if (at < word + w.size)
-        {
-          if (w.single && w.size == 4 &&
-              OddFloats(Common::swap32(&image.memory[word]), Common::swap32(&interp.memory[word])))
-            return std::string(ODD_FLOAT);
-          break;
-        }
-        word += w.size;
+        if (at < offset + w.size && !byte)
+          byte = w.at + (at - offset);
+        offset += w.size;
       }
+      const Written* last = nullptr;
+      offset = 0;
+      for (const Written& w : written)
+      {
+        if (byte >= w.at && byte < w.at + w.size)
+        {
+          last = &w;
+          word = offset;
+        }
+        offset += w.size;
+      }
+      if (last->single && last->size == 4 &&
+          OddFloats(Common::swap32(&image.memory[word]), Common::swap32(&interp.memory[word])))
+        return std::string(ODD_FLOAT);
       const size_t from = at < 4 ? 0 : (at & ~size_t{3}) - 4;
       const auto text = [&](const std::vector<u8>& bytes) {
         return fmt::format("{:02x}", fmt::join(std::span(bytes).subspan(from).first(
