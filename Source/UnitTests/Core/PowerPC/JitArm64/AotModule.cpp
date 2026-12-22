@@ -7,7 +7,6 @@
 
 #include <array>
 #include <cstring>
-#include <list>
 #include <memory>
 #include <unordered_map>
 #include <utility>
@@ -40,7 +39,7 @@ constexpr u32 TEXT = 0x40;  // the module's text, and its data 0x9ff0 bytes in: 
 constexpr u32 DATA = 0x9ff0;
 constexpr u32 COMPILED_AT = 0x001147a0;
 constexpr std::array<u32, 2> COPIES = {0x000447a0, 0x0005bc60};
-constexpr u32 LO = 4, HI = 5, HA = 6, REL24 = 10;
+constexpr u32 LO = R_PPC_ADDR16_LO, HI = R_PPC_ADDR16_HI, HA = R_PPC_ADDR16_HA, REL24 = R_PPC_REL24;
 
 constexpr u32 D(u32 op, u32 rd, u32 ra, u32 imm)
 {
@@ -181,29 +180,37 @@ public:
       Jit(COMPILED_AT + entry, false);
       unhandled += m_aot->unhandled_in_unit;
       const JitBlock& b = *m_aot_last_block;
-      std::vector<u32>& ops = m_records.emplace_back();
-      for (u32 i = 0; i < code_block.m_num_instructions; i++)
-        ops.insert(ops.end(), {m_code_buffer[i].address - COMPILED_AT, 0});
-      std::vector<u32>& facts = m_records.emplace_back(m_aot->facts);
-      const u32 flags = ModuleFlags(0, b.feature_flags);
-      m_aot->image_blocks.emplace(AotKey(entry, flags),
-                                  ImageBlock{entry, flags, static_cast<u32>(ops.size() / 2), 0,
-                                             static_cast<u32>(facts.size() / 4),
-                                             static_cast<u32>(b.normalEntry - GetRegionPtr()),
-                                             static_cast<u32>(b.near_end - b.normalEntry),
-                                             ops.data(), nullptr, facts.data()});
+      const u32 count = static_cast<u32>(m_aot->facts.size() / 4);
+      m_blocks.push_back({entry, ModuleFlags(0, b.feature_flags),
+                          static_cast<u32>(b.normalEntry - GetRegionPtr()),
+                          static_cast<u32>(m_facts.size())});
+      m_facts.push_back(count);
+      m_facts.insert(m_facts.end(), m_aot->facts.begin(), m_aot->facts.end());
     }
+    m_aot->disc_blocks = m_blocks;  // the entries come in order
+    m_aot->disc_facts = m_facts;
     m_aot->unit_module = -1;
     m_mmu.SetAotFetchOverride(nullptr);
     const u32 at = module.nwords - ANCHOR_WORDS;
     m_aot->anchors[Fnv64(module.words + at, 4 * ANCHOR_WORDS)] = {0, module.text + 4 * at};
     m_aot->image_code = GetRegionPtr();
+    m_aot->image_code_size = total_region_size;
     blocks.SetImageCode(GetRegionPtr(), GetRegionPtr() + total_region_size);
     blocks.Clear();
     blocks.ClearRangesToFree();
     m_aot->mode = Mode::Interp;
     AotStartInterpreter();
     return unhandled;
+  }
+  bool Reads(const std::vector<u32>& records, u32 nblocks)
+  {
+    m_aot = std::make_unique<State>();
+    std::string why;
+    return AotReadDiscRecords(records.data(), records.data() + records.size(), nblocks, &why);
+  }
+  std::optional<u32> Word(u32 address, s32 module) const
+  {
+    return AotFileWord(address, module, COPIES[1]);
   }
   void RunInterpreted()
   {
@@ -216,7 +223,8 @@ public:
   const State& Aot() const { return *m_aot; }
 
 private:
-  std::list<std::vector<u32>> m_records;
+  std::vector<DiscBlock> m_blocks;
+  std::vector<u32> m_facts;
 };
 
 struct Result
@@ -382,6 +390,36 @@ TEST(JitArm64AotModule, ReloadsAreNotCounted)
   const Result image = RunProgram(code, AllEntries(code), turns, true, {}, true);
   EXPECT_EQ(image.moves, 39u);
   ExpectSame(image, RunProgram(code, {}, turns, false, {}, true));
+}
+
+// A disc image's records cut short anywhere, or naming a module they lack, are refused, never read
+// past.
+TEST(JitArm64AotModule, RecordsCutShortAreRefused)
+{
+  Core::DeclareAsCPUThread();
+  auto& system = Core::System::GetInstance();
+  TestJit jit(system);
+  const Code code = TestCode();
+  const Module m = code.Get();
+  std::vector<u32> records = {1, 0x80004000, 2, NOP, BLR, 1, m.text, m.nwords, m.nrelocs};
+  records.insert(records.end(), m.words, m.words + m.nwords);
+  const u32* const relocs = reinterpret_cast<const u32*>(m.relocs);
+  records.insert(records.end(), relocs, relocs + 4 * m.nrelocs);
+  records.insert(records.end(), {1, 0x1234, 0x5678, 0, TEXT});               // the anchors
+  records.insert(records.end(), {5, 1, 1, 0x80004000, 32, 1});               // the facts
+  records.insert(records.end(), {0x80004000, 3, 0, 1, TEXT, 0x103, 64, 0});  // the blocks
+  EXPECT_TRUE(jit.Reads(records, 2));
+  EXPECT_EQ(jit.Word(0x80004004, -1), BLR);
+  EXPECT_EQ(jit.Word(0x00004004, -1), BLR);  // translation is off
+  EXPECT_EQ(jit.Word(0x80004008, -1), std::nullopt);
+  EXPECT_EQ(jit.Word(COPIES[1] + TEXT + 4, 0), m.WordAt(TEXT + 4, COPIES[1]));
+  EXPECT_EQ(jit.Word(COPIES[1] + TEXT + 4, -1), std::nullopt);
+  for (size_t n = 0; n < records.size(); n++)
+    EXPECT_FALSE(jit.Reads({records.begin(), records.begin() + n}, 2)) << n;
+  EXPECT_FALSE(jit.Reads(records, 1));
+  records[records.size() - 3] = 0x203;
+  EXPECT_FALSE(jit.Reads(records, 2));
+  Core::UndeclareAsCPUThread();
 }
 
 // Past a branch's reach its word holds another target: the emit must not compile there.

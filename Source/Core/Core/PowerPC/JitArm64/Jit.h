@@ -350,7 +350,7 @@ protected:
   void AotRoutinesGenerated(const u8* begin, const u8* end);
   u64 AotImportsHash() const;
   u64 AotAbiHash() const;
-  bool AotHeader(u8* out, u32 nblocks, u32 code_size, const u8* core_uuid) const;
+  bool AotHeader(u8* out, u32 version, u32 nblocks, u32 code_size, const u8* core_uuid) const;
   bool AotSameForm(const u8* got_bytes) const;
   bool AotSeedLinks(const std::string& from, std::string* why);
   bool AotOpenImage(const std::string& path, std::string* why);
@@ -366,7 +366,7 @@ protected:
   // a load installs an image's block at `ea`.
   bool AotFact(JitArm64Aot::Fact kind, u32 a, u32 b);
   bool AotFactLive(JitArm64Aot::Fact kind, u32 a, u32 b, u32 ea) const;
-  bool AotFactsHold(const JitArm64Aot::ImageBlock& ib, u32 ea) const;
+  bool AotFactsHold(std::span<const u32> facts, u32 ea) const;
   bool IsOptimizableRAMAddress(u32 address, u32 access_size);
   // Whether the block code_block holds, at `ea`, may assume its one GQR is 0 (checked at its start)
   bool AssumesNoPairedQuantize(u32 ea) const;
@@ -386,14 +386,16 @@ protected:
   bool AotSelfTest(std::string* why);
   [[noreturn]] void AotEmit();
   // The image of `code` (the routines, then the blocks; the links' stubs are added here) and of
-  // `meta_blocks`, `nblocks` records: its meta; and its two files, written.
-  std::vector<u8> AotImageMeta(std::vector<u8>* code, const std::vector<u32>& meta_blocks,
-                               u32 nblocks, const std::vector<u32>& meta_modules);
+  // `records`, `nblocks` blocks of the format `version`: its meta; and its two files, written.
+  std::vector<u8> AotImageMeta(std::vector<u8>* code, u32 version, u32 nblocks,
+                               const std::vector<u32>& records);
   void AotWriteImage(const std::vector<u8>& code, const std::vector<u8>& meta);
 
   // Modules (JitArm64_AotModules.cpp). In the compiler: `rd` = a guest address the code names by
   // where it is (a PC, a branch's target), from the module's base where it moves with it;
-  void GuestAddress2R(Arm64Gen::ARM64Reg rd, u32 address);
+  // (`leaves`: the guest may run from there, so an emit from the disc compiles that block too)
+  void GuestAddress2R(Arm64Gen::ARM64Reg rd, u32 address, bool leaves = true);
+  void AotLeaves(u32 address);
   static void AotModuleAddress(Arm64Gen::ARM64XEmitter& e, Arm64Gen::ARM64Reg rd, u32 module,
                                u32 offset);
   // the offset of an address inside the module being compiled;
@@ -407,6 +409,8 @@ protected:
   // At run time: the image's block of `key` at `em_address` when its words, hooks and facts are
   // there, installed (a block of module `module`, or -1, loaded at `base`);
   bool AotTryInstall(u32 em_address, u64 key, s32 module, u32 base);
+  bool AotInstall(u32 em_address, u32 code_offset, std::span<const u32> facts, s32 module,
+                  u32 base);
   // the module whose words are around `em_address`, found by content, its base set, its block there
   // installed; no module placed any more.
   bool AotFindModule(u32 em_address);
@@ -414,11 +418,14 @@ protected:
   // bases;
   bool AotPlaceModule(u32 module, u32 base);
   void AotForgetModules();
-  bool AotReadModules(const u32* words, const u32* end, std::string* why);
+  // The records of an image made from the disc, after its links; the word its code files hold at an
+  // address, with `module` (or -1) at `base`.
+  bool AotReadDiscRecords(const u32* words, const u32* end, u32 nblocks, std::string* why);
+  std::optional<u32> AotFileWord(u32 address, s32 module, u32 base) const;
   // The RAM `em_address` is in and its offset there, or none; whether a module's text is at `base`.
   std::span<const u8> AotLiveRam(u32 em_address, u32* at);
   bool AotModuleIsAt(const JitArm64Aot::Module& m, u32 base);
-  [[noreturn]] void AotEmitStatic();
+  [[noreturn]] void AotEmitDisc();
   // Space for a table of 8 quantized routines, `which` of AotQuantizedTables(): in the code, or for
   // the AOT form data outside it, so the code holds no address.
   const u8** QuantizedTable(int which);

@@ -299,7 +299,7 @@ void JitArm64::FallBackToInterpreter(UGeckoInstruction inst)
   {
     // also flush the program counter
     auto WA = gpr.GetScopedReg();
-    GuestAddress2R(WA, js.compilerPC);
+    GuestAddress2R(WA, js.compilerPC, false);
     STR(IndexType::Unsigned, WA, PPC_REG, PPCSTATE_OFF(pc));
     ADD(WA, WA, 4);
     STR(IndexType::Unsigned, WA, PPC_REG, PPCSTATE_OFF(npc));
@@ -324,6 +324,7 @@ void JitArm64::FallBackToInterpreter(UGeckoInstruction inst)
   {
     if (js.isLastInstruction)
     {
+      AotLeaves(js.compilerPC + 4);
       auto WA = gpr.GetScopedReg();
       LDR(IndexType::Unsigned, WA, PPC_REG, PPCSTATE_OFF(npc));
       WriteExceptionExit(WA);
@@ -1135,6 +1136,7 @@ void JitArm64::Jit(u32 em_address, bool clear_cache_and_retry_on_failure)
       m_aot->imports.unresolved_in_unit = 0;
       m_aot->facts.clear();
       m_aot->unhandled_in_unit = 0;
+      m_aot->leaves.clear();
     }
 
     JitBlock* b = blocks.AllocateBlock(em_address);

@@ -51,7 +51,7 @@ namespace fs = std::filesystem;
 #ifdef _M_ARM_64
 // JitArm64's AOT form (retro-trainer HH-34): its modes, their environment and the rt_aot_image
 // option are JitArm64_Aot.h's.
-static void ConfigureAot()
+static void ConfigureAot(const std::string& disc)
 {
   JitArm64Aot::Settings settings;
   const char* mode = getenv("DOLPHIN_AOT");
@@ -71,7 +71,7 @@ static void ConfigureAot()
     settings.core_uuid = env("DOLPHIN_AOT_CORE_UUID");
     settings.corrupt = static_cast<u32>(strtoul(env("DOLPHIN_AOT_CORRUPT").c_str(), nullptr, 16));
     settings.from = env("DOLPHIN_AOT_FROM");
-    settings.static_list = env("DOLPHIN_AOT_STATIC");
+    settings.disc = disc;
     const std::string changed = env("DOLPHIN_AOT_CHANGED");
     for (size_t at = 0; at < changed.size();)
     {
@@ -680,7 +680,7 @@ bool retro_load_game(const struct retro_game_info* game)
   }
 #endif
 #ifdef _M_ARM_64
-  ConfigureAot();
+  ConfigureAot(Libretro::VFile::NormalizePath(game->path));
 #endif
   NOTICE_LOG_FMT(BOOT, "CPU Core: {}", Libretro::Options::CPUCoreToString(Config::Get(Config::MAIN_CPU_CORE)));
   NOTICE_LOG_FMT(BOOT, "Fastmem enabled = {}", (Config::Get(Config::MAIN_FASTMEM)) ? "Yes" : "No");

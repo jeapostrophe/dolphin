@@ -666,6 +666,7 @@ elseif(_M_ARM_64)
     PowerPC/JitArm64/JitArm64Cache.cpp
     PowerPC/JitArm64/JitArm64_Aot.cpp
     PowerPC/JitArm64/JitArm64_Aot.h
+    PowerPC/JitArm64/JitArm64_AotDisc.cpp
     PowerPC/JitArm64/JitArm64_AotModules.cpp
     PowerPC/JitArm64/JitArm64_BackPatch.cpp
     PowerPC/JitArm64/JitArm64_Branch.cpp

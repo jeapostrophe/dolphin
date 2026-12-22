@@ -19,7 +19,9 @@
 //   image": the emit then takes DOLPHIN_AOT_FROM and DOLPHIN_AOT_LOG, the image's records and
 //   then the log's);
 // - emit: runs AotSelfTest first (what the image's code and the interpreter of its misses must
-//   share; it writes no image if that fails), then re-compiles each logged block from its logged
+//   share; it writes no image if that fails), then, with neither DOLPHIN_AOT_LOG nor
+//   DOLPHIN_AOT_FROM, compiles every block the game's code files can form (JitArm64_AotDisc.cpp:
+//   how a new image is made); or re-compiles each logged block from its logged
 //   words into plain memory, one at a time (so
 //   a log of any size, never only what the code regions hold), checks each is byte for byte the
 //   code the shape run compiled, writes <image>.code and <image>.meta, and exits;
@@ -57,6 +59,7 @@
 #include <array>
 #include <cstdio>
 #include <memory>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -85,8 +88,8 @@ struct Settings
                           // the image (the emitting build's own when empty)
   u32 corrupt = 0;  // DOLPHIN_AOT_CORRUPT (hex); emit: this block's code gets one instruction
                     // changed (a red receipt)
-  std::string static_list;  // DOLPHIN_AOT_STATIC; emit: the words and entries to compile, instead
-                            // of any record (JitArm64_AotModules.cpp, "The static list")
+  std::string disc;  // the game's; emit with neither a log nor an earlier image: what to compile is
+                     // found in its code files (JitArm64_AotDisc.cpp)
   std::string from;  // DOLPHIN_AOT_FROM; emit: an earlier image's prefix (<from>.code and
                      // <from>.meta), whose blocks and links are the records instead of a log's,
                      // or, with a log, before its; shape: the image whose links seed the run
@@ -118,6 +121,11 @@ struct Counts
   u64 installed, missed, interpreted;
 };
 bool LiveCounts(Counts* counts);
+
+// The two formats of an image's records: made from runs (JitArm64_Aot.cpp's header comment), and
+// from the disc (JitArm64_AotDisc.cpp, "The records")
+constexpr u32 IMAGE_VERSION = 3;
+constexpr u32 DISC_IMAGE_VERSION = 4;
 
 // The routine entry points an image carries, in order (offsets from the image's code start): the
 // named routines (JitArm64::AotRoutines), then the quantized loads and stores, 4 tables of 8
@@ -154,6 +162,17 @@ constexpr s32 ModuleOf(u32 flags)
   return static_cast<s32>(flags >> 8) - 1;
 }
 
+// ELF's PowerPC relocation types (the RSO's too)
+enum : u32
+{
+  R_PPC_ADDR32 = 1,
+  R_PPC_ADDR16_LO = 4,
+  R_PPC_ADDR16_HI = 5,
+  R_PPC_ADDR16_HA = 6,
+  R_PPC_REL24 = 10,
+  R_PPC_REL14 = 11,
+};
+
 // One word of a module's code its loader rewrote: the word's offset, the relocation's ELF type
 // (R_PPC_ADDR32 and its halves, REL24, REL14), and its target, an offset in the module unless
 // `absolute`.
@@ -183,12 +202,16 @@ struct Module
   bool BranchesReach(u32 at_base) const;
 };
 
+// Whether the compiler and the loader can take a module, whatever it was read from.
+bool CheckModule(const Module& m);
+
 // A run of a module's words that nothing rewrites and that occurs once in the game's code
 struct ModuleAnchor
 {
   u32 module, offset;
 };
 constexpr u32 ANCHOR_WORDS = 6;
+u64 AnchorHash(const u32* words);
 
 class Imports final : public Arm64Gen::AotImportResolver
 {
@@ -217,9 +240,28 @@ enum class Fact : u32
 struct ImageBlock
 {
   u32 ea, feature_flags, nops, nhooks, nfacts, code_off, code_len;
-  const u32* ops;    // 2 * nops words: each op's address and instruction (a module's: Module)
+  const u32* ops;    // 2 * nops words: each op's address and instruction
   const u32* hooks;  // 2 * nhooks words: an op's address and its HLE hook index, where it has one
   const u32* facts;  // 4 * nfacts words, in the order the compile asked them
+};
+
+// A block of an image made from the disc (JitArm64_AotDisc.cpp, "The records"): its words are the
+// code files', so it holds none.
+struct DiscBlock
+{
+  u32 ea, flags;  // a module's: its offset, and ModuleFlags
+  u32 code;       // its code's offset
+  u32 facts;      // where in disc_facts how many it has is, and then they are
+
+  u64 Key() const { return AotKey(ea, flags); }
+};
+
+// A stretch of the executable's code, or of the SDK's low memory code, as the disc holds it
+struct FixedCode
+{
+  u32 address, nwords;
+  const u32* words;
+  bool Holds(u32 at) const { return at >= address && at - address < 4 * nwords; }
 };
 
 struct State
@@ -235,7 +277,13 @@ struct State
   void* image_handle = nullptr;
   const u8* image_code = nullptr;
   size_t image_code_size = 0;
-  std::unordered_multimap<u64, ImageBlock> image_blocks;  // by AotKey
+  // an image made from runs: its blocks by AotKey
+  std::unordered_multimap<u64, ImageBlock> image_blocks;
+  // one made from the disc: the code files' words, and its blocks by their keys' order, both read
+  // where they lie in the image; and the blocks' facts
+  std::vector<FixedCode> disc_code;
+  std::span<const DiscBlock> disc_blocks;
+  std::span<const u32> disc_facts;
   // Links ("Links"): slot k's key, and its stub (link_stubs + LINK_STUB_SIZE * k)
   std::unique_ptr<const u8*[]> link_table;
   std::vector<u64> link_keys;
@@ -253,6 +301,10 @@ struct State
   u32 unit_base = 0;
   bool half_loaded = false;
   u32 unhandled_in_unit = 0;
+  // an emit from the disc: every address the block being compiled can leave to, or tells the guest
+  // to come back to
+  bool from_disc = false;
+  std::vector<u32> leaves;
   // the compile's facts, as it asks them; emit answers from its record's (emit_facts)
   std::vector<u32> facts;
   const std::vector<u32>* emit_facts = nullptr;

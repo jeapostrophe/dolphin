@@ -17,14 +17,9 @@
 // code, facts and links. A block's boundaries and cycle counts are the analyzer's and the op
 // table's, as for any block.
 //
-// The records. A module's block is an ImageBlock whose ea is its entry's offset, whose feature
-// flags carry its module (ModuleFlags) and whose ops inside the module are named by offset, with
-// the file's word; the word looked for in memory is Module::WordAt's, relocated for the base. Its
-// links are keyed the same way, so a slot means one offset of one module wherever it is. After the
-// last block the image's meta holds
-//   the module count, then per module: text offset, word count, relocation count, the text's
-//   words[], relocs[4 * n] (ModuleReloc);
-//   the anchor count, then per anchor: hash (low, high), module, offset.
+// The records. A module's block is keyed by its entry's offset, with its module in the feature
+// flags (ModuleFlags); its links the same way, so a slot means one offset of one module wherever it
+// is. The word looked for in memory is Module::WordAt's, relocated for the base.
 //
 // At run time. A block missing at an address is looked for by the address (the executable's, the
 // vectors'), then in the modules placed there, then in a module found by content: an anchor, a run
@@ -34,29 +29,15 @@
 // memory's. One base is live a module and the newest wins: a block matching at another base drops
 // the blocks installed at the old one. A module that keeps flipping between two copies has the
 // second interpreted, correctly, until the next state load; one reloaded elsewhere, its old copy
-// gone, moves as often as it likes. A state load (ClearCache) forgets
-// every base.
-//
-// The static list (DOLPHIN_AOT_STATIC, a file of little-endian words): what to compile, with no run
-// behind it. The fixed groups' count, then per group: the feature flags, the segment count, per
-// segment its address, word count and words, then the entry count and entries. Then the module
-// count, and per module: text offset, word count, relocation count, the words as the file holds
-// them, the relocations (ModuleReloc, by offset), then the entry count and entries, as offsets.
-// A module's blocks may run into the first group's code, and are compiled under its flags.
+// gone, moves as often as it likes. A state load (ClearCache) forgets every base.
 
 #include "Core/PowerPC/JitArm64/JitArm64_Aot.h"
 
 #include <algorithm>
-#include <chrono>
-#include <cinttypes>
-#include <cstdlib>
 #include <cstring>
-#include <fstream>
-#include <iterator>
 #include <span>
 
 #include "Common/Swap.h"
-#include "Core/HLE/HLE.h"
 #include "Core/HW/Memmap.h"
 #include "Core/PowerPC/JitArm64/Jit.h"
 #include "Core/PowerPC/JitArm64/JitArm64_RegCache.h"
@@ -68,26 +49,19 @@ using namespace Arm64Gen;
 
 namespace JitArm64Aot
 {
-// ELF's PowerPC relocation types (the RSO's and REL's too)
-enum : u32
-{
-  R_PPC_ADDR32 = 1,
-  R_PPC_ADDR16_LO = 4,
-  R_PPC_ADDR16_HI = 5,
-  R_PPC_ADDR16_HA = 6,
-  R_PPC_REL24 = 10,
-  R_PPC_REL14 = 11,
-};
 static_assert(sizeof(ModuleReloc) == 16);
 
 // A module's offsets, and its relocations' targets, are below this: two immediate ADDs reach them
 constexpr u32 MODULE_SIZE_MAX = 1 << 24;
 // How often a module may leave a base where it still is, between two state loads
 constexpr u32 MODULE_MOVES_MAX = 16;
-// How far around an address its module's anchors are looked for, in words; the emit keeps one
-// anchor in each ANCHOR_STRIDE words that have one
+// How far around an address its module's anchors are looked for, in words
 constexpr u32 ANCHOR_REACH = 4096;
-constexpr u32 ANCHOR_STRIDE = 64;
+
+u64 AnchorHash(const u32* words)
+{
+  return Fnv64(words, 4 * ANCHOR_WORDS);
+}
 
 const ModuleReloc* Module::RelocAt(u32 offset) const
 {
@@ -133,8 +107,7 @@ bool Module::BranchesReach(u32 at_base) const
   });
 }
 
-// What the code above assumes of a module, whatever it was read from.
-static bool CheckModule(const Module& m)
+bool CheckModule(const Module& m)
 {
   const auto fits = [](u64 offset) { return offset % 4 == 0 && offset < MODULE_SIZE_MAX; };
   if (!fits(m.text) || !fits(m.text + 4ULL * m.nwords))
@@ -180,12 +153,20 @@ void JitArm64::AotModuleAddress(ARM64XEmitter& e, ARM64Reg rd, u32 module, u32 o
   e.ADD(rd, rd, offset & 0xfff);
 }
 
-void JitArm64::GuestAddress2R(ARM64Reg rd, u32 address)
+void JitArm64::GuestAddress2R(ARM64Reg rd, u32 address, bool leaves)
 {
+  if (leaves)
+    AotLeaves(address);
   if (const std::optional<u32> offset = AotUnitOffset(address))
     AotModuleAddress(*this, rd, static_cast<u32>(m_aot->unit_module), *offset);
   else
     MOVI2R(rd, address);
+}
+
+void JitArm64::AotLeaves(u32 address)
+{
+  if (m_aot && m_aot->from_disc)
+    m_aot->leaves.push_back(address);
 }
 
 bool JitArm64::AotHasRelocatedHalf(u32 address) const
@@ -309,11 +290,6 @@ void JitArm64::AotForgetModules()
   }
 }
 
-static u64 AnchorHash(const u32* words)
-{
-  return Fnv64(words, 4 * ANCHOR_WORDS);
-}
-
 bool JitArm64::AotFindModule(u32 em_address)
 {
   if (m_aot->modules.empty())
@@ -360,358 +336,4 @@ bool JitArm64::AotFindModule(u32 em_address)
     if (try_anchor(i))
       return true;
   return false;
-}
-
-// The modules' part of an image's meta, from the word after its last block; and what its blocks and
-// links say of modules.
-bool JitArm64::AotReadModules(const u32* w, const u32* end, std::string* why)
-{
-  m_aot->modules.clear();
-  m_aot->anchors.clear();
-  const auto have = [&](u64 n) { return static_cast<u64>(end - w) >= n; };
-  const u32 count = have(1) ? *w++ : 0;
-  if (count > PowerPC::PowerPCState::AOT_MODULES)
-  {
-    *why = fmt::format("{} of them", count);
-    return false;
-  }
-  for (u32 i = 0; i < count; i++)
-  {
-    Module m;
-    if (!have(3) || !have(3 + static_cast<u64>(w[1]) + 4ULL * w[2]))
-    {
-      *why = fmt::format("the meta ends inside module {}", i);
-      return false;
-    }
-    m.text = w[0];
-    m.nwords = w[1];
-    m.nrelocs = w[2];
-    m.words = w + 3;
-    m.relocs = reinterpret_cast<const ModuleReloc*>(m.words + m.nwords);
-    w = m.words + m.nwords + 4 * static_cast<size_t>(m.nrelocs);
-    if (!CheckModule(m))
-    {
-      *why = fmt::format("module {} is malformed", i);
-      return false;
-    }
-    m_aot->modules.push_back(m);
-  }
-  if (count)
-  {
-    if (!have(1) || !have(1 + 4ULL * w[0]))
-    {
-      *why = "the meta ends inside the anchors";
-      return false;
-    }
-    for (u32 n = *w++; n; n--, w += 4)
-    {
-      if (w[2] >= count)
-      {
-        *why = fmt::format("an anchor names module {}", w[2]);
-        return false;
-      }
-      m_aot->anchors.emplace(static_cast<u64>(w[1]) << 32 | w[0], ModuleAnchor{w[2], w[3]});
-    }
-    m_aot->link_stub_size = MODULE_LINK_STUB_SIZE;
-  }
-  const auto known = [count](u32 flags) { return ModuleOf(flags) < static_cast<s32>(count); };
-  if (w != end || !std::ranges::all_of(m_aot->link_keys, [&](u64 k) { return known(k >> 32); }) ||
-      !std::ranges::all_of(m_aot->image_blocks, [&](auto& b) { return known(b.first >> 32); }))
-  {
-    *why = "the meta does not end after them, or a block or link names one it lacks";
-    return false;
-  }
-  return true;
-}
-
-// The emit from a static list.
-
-namespace
-{
-struct CodeSegment
-{
-  u32 address;
-  std::span<const u32> words;
-};
-struct Group
-{
-  u32 feature_flags;
-  std::vector<CodeSegment> segments;
-  std::span<const u32> entries;
-};
-struct StaticList
-{
-  std::vector<u32> file;
-  std::vector<Group> groups;
-  std::vector<Module> modules;
-  std::vector<std::span<const u32>> module_entries;
-};
-
-bool ReadStaticList(const std::string& path, StaticList* out)
-{
-  std::ifstream f(path, std::ios::binary);
-  const std::vector<char> raw{std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
-  if (raw.empty() || raw.size() % 4 != 0)
-    return false;
-  out->file.resize(raw.size() / 4);
-  memcpy(out->file.data(), raw.data(), raw.size());
-  std::span<const u32> left(out->file);
-  bool ok = true;
-  const auto take = [&](u64 n) {
-    ok = ok && n <= left.size();
-    const auto taken = left.first(ok ? static_cast<size_t>(n) : 0);
-    left = left.subspan(taken.size());
-    return taken;
-  };
-  const auto number = [&] {
-    const auto one = take(1);
-    return one.empty() ? 0u : one[0];
-  };
-  for (u32 groups = number(); ok && groups; groups--)
-  {
-    Group g{number(), {}, {}};
-    for (u32 segments = number(); ok && segments; segments--)
-    {
-      const u32 address = number(), count = number();
-      g.segments.push_back({address, take(count)});
-    }
-    g.entries = take(number());
-    out->groups.push_back(std::move(g));
-  }
-  for (u32 modules = number(); ok && modules; modules--)
-  {
-    Module m;
-    m.text = number();
-    m.nwords = number();
-    m.nrelocs = number();
-    m.words = take(m.nwords).data();
-    m.relocs = reinterpret_cast<const ModuleReloc*>(take(4ULL * m.nrelocs).data());
-    ok = ok && CheckModule(m);
-    out->modules.push_back(m);
-    out->module_entries.push_back(take(number()));
-  }
-  return ok && left.empty() && !out->groups.empty() &&
-         out->modules.size() <= PowerPC::PowerPCState::AOT_MODULES;
-}
-
-// Each module's anchors: the first run in each ANCHOR_STRIDE words that no relocation touches and
-// that occurs once in the modules and `fixed` together. As the meta holds them.
-std::vector<u32> MakeAnchors(const std::vector<Module>& modules,
-                             const std::vector<CodeSegment>& fixed)
-{
-  std::unordered_map<u64, u32> times;
-  const auto runs = [](size_t nwords) {
-    return nwords < ANCHOR_WORDS ? 0 : nwords - ANCHOR_WORDS + 1;
-  };
-  for (const Module& m : modules)
-    for (size_t i = 0; i < runs(m.nwords); i++)
-      times[AnchorHash(m.words + i)]++;
-  for (const CodeSegment& s : fixed)
-    for (size_t i = 0; i < runs(s.words.size()); i++)
-      times[AnchorHash(&s.words[i])]++;
-  std::vector<u32> out{0};
-  for (u32 n = 0; n < modules.size(); n++)
-  {
-    const Module& m = modules[n];
-    size_t next = 0;
-    for (size_t i = 0; i < runs(m.nwords); i++)
-    {
-      const u32 offset = m.text + 4 * static_cast<u32>(i);
-      if (i < next)
-        continue;
-      const u64 hash = AnchorHash(m.words + i);
-      bool plain = times[hash] == 1;
-      for (u32 k = 0; k < ANCHOR_WORDS && plain; k++)
-        plain = !m.RelocAt(offset + 4 * k);
-      if (!plain)
-        continue;
-      out.insert(out.end(), {static_cast<u32>(hash), static_cast<u32>(hash >> 32), n, offset});
-      out[0]++;
-      next = (i / ANCHOR_STRIDE + 1) * ANCHOR_STRIDE;
-    }
-  }
-  return out;
-}
-}  // namespace
-
-// Compiles every entry of the list and writes the image, or, when a block did not compile, holds a
-// host address or an operand with no base-relative code, or is not the same for two bases, none
-// (exit 3).
-void JitArm64::AotEmitStatic()
-{
-  const Settings& cfg = GetSettings();
-  StaticList list;
-  if (!ReadStaticList(cfg.static_list, &list))
-  {
-    fprintf(stderr, "JitArm64 AOT static: %s is no static list\n", cfg.static_list.c_str());
-    std::exit(2);
-  }
-  const auto start = std::chrono::steady_clock::now();
-  m_aot->modules = list.modules;
-  if (!list.modules.empty())
-    m_aot->link_stub_size = MODULE_LINK_STUB_SIZE;
-
-  std::vector<u8> code(m_aot->routines_begin, m_aot->routines_begin + m_aot->routines_size);
-  std::vector<u32> meta_blocks;
-  u32 nblocks = 0, failed = 0, unresolved = 0, unhandled = 0, differs = 0;
-  struct Compiled
-  {
-    std::vector<u8> code;
-    std::vector<u32> ops, facts;
-    bool operator==(const Compiled&) const = default;
-  };
-  // One block, its space freed; an op inside the module being compiled is named by its offset
-  const auto compile = [&](u32 ea, Compiled* out) {
-    m_aot_last_block = nullptr;
-    Jit(ea, false);
-    const JitBlock* const b = m_aot_last_block;
-    if (!b)
-    {
-      fprintf(stderr, "JitArm64 AOT static: %08x did not compile\n", ea);
-      failed++;
-      return false;
-    }
-    unresolved += m_aot->imports.unresolved_in_unit != 0;
-    unhandled += m_aot->unhandled_in_unit != 0;
-    out->code.assign(b->normalEntry, b->near_end);
-    out->facts = m_aot->facts;
-    out->ops.clear();
-    for (u32 i = 0; i < code_block.m_num_instructions; i++)
-    {
-      const u32 address = m_code_buffer[i].address;
-      const Module* const m =
-          m_aot->unit_module < 0 ? nullptr : &m_aot->modules[m_aot->unit_module];
-      if (const u32 offset = address - m_aot->unit_base; m && m->Holds(offset))
-        out->ops.insert(out->ops.end(), {offset, m->words[(offset - m->text) / 4]});
-      else
-        out->ops.insert(out->ops.end(), {address, m_code_buffer[i].inst.hex});
-    }
-    EraseSingleBlock(*b);
-    return true;
-  };
-  const auto add = [&](u32 ea, u32 flags, const Compiled& c) {
-    meta_blocks.insert(meta_blocks.end(),
-                       {ea, flags, static_cast<u32>(c.ops.size() / 2), 0,
-                        static_cast<u32>(c.facts.size() / 4), static_cast<u32>(code.size()),
-                        static_cast<u32>(c.code.size())});
-    meta_blocks.insert(meta_blocks.end(), c.ops.begin(), c.ops.end());
-    meta_blocks.insert(meta_blocks.end(), c.facts.begin(), c.facts.end());
-    code.insert(code.end(), c.code.begin(), c.code.end());
-    nblocks++;
-  };
-
-  const u32 saved_ff = m_ppc_state.feature_flags;
-  const std::unordered_map<u32, u32> no_hooks;
-  HLE::SetAotHookOverride(&no_hooks);
-  const auto words_of = [](const Group& g) {
-    std::unordered_map<u32, u32> words;
-    for (const CodeSegment& s : g.segments)
-      for (size_t i = 0; i < s.words.size(); i++)
-        words.emplace(s.address + 4 * static_cast<u32>(i), s.words[i]);
-    return words;
-  };
-  Compiled block, other;
-  for (const Group& g : list.groups)
-  {
-    const std::unordered_map<u32, u32> words = words_of(g);
-    m_ppc_state.feature_flags = static_cast<CPUEmuFeatureFlags>(g.feature_flags);
-    m_mmu.SetAotFetchOverride(&words);
-    for (const u32 ea : g.entries)
-      if (compile(ea, &block))
-        add(ea, g.feature_flags, block);
-  }
-
-  // Two bases above the fixed code whose sums with an offset always differ in the high half and,
-  // for most offsets, in the low half's sign
-  const Group& fixed = list.groups[0];
-  m_ppc_state.feature_flags = static_cast<CPUEmuFeatureFlags>(fixed.feature_flags);
-  u32 top = 0;
-  for (const CodeSegment& s : fixed.segments)
-    top = std::max(top, s.address + 4 * static_cast<u32>(s.words.size()));
-  const std::array<u32, 2> bases = {(top & 0xffff0000) + 0x001147a0,
-                                    (top & 0xffff0000) + 0x0095bc60};
-  std::array<std::unordered_map<u32, u32>, 2> words;
-  words.fill(list.modules.empty() ? std::unordered_map<u32, u32>{} : words_of(fixed));
-  for (u32 n = 0; n < list.modules.size(); n++)
-  {
-    const Module& m = m_aot->modules[n];
-    // A wrapped branch would go to the same wrong target from both bases, which no comparison sees
-    if (!m.BranchesReach(bases[0]) || !m.BranchesReach(bases[1]))
-    {
-      fprintf(stderr, "JitArm64 AOT static: module %u: a branch does not reach from %08x or %08x\n",
-              n, bases[0], bases[1]);
-      failed++;
-      continue;
-    }
-    const u32 blocks_before = nblocks, differs_before = differs;
-    const size_t code_before = code.size();
-    for (u32 b = 0; b < 2; b++)
-      for (u32 offset = m.text; m.Holds(offset); offset += 4)
-        words[b][bases[b] + offset] = m.WordAt(offset, bases[b]);
-    m_aot->unit_module = static_cast<s32>(n);
-    for (const u32 offset : list.module_entries[n])
-    {
-      bool ok = true;
-      for (u32 b = 0; b < 2; b++)
-      {
-        m_aot->unit_base = bases[b];
-        m_mmu.SetAotFetchOverride(&words[b]);
-        ok = ok && compile(bases[b] + offset, b ? &other : &block);
-      }
-      if (!ok)
-        continue;
-      if (!(block == other) && differs++ < 10)
-      {
-        const size_t shorter = std::min(block.code.size(), other.code.size());
-        size_t at = 0;
-        while (at + 4 <= shorter && !memcmp(&block.code[at], &other.code[at], 4))
-          at += 4;
-        fprintf(stderr,
-                "JitArm64 AOT static: module %u, offset %x: not the same for two bases "
-                "(%zu and %zu bytes, the first other instruction at +%zx)\n",
-                n, offset, block.code.size(), other.code.size(), at);
-      }
-      add(offset, ModuleFlags(n, fixed.feature_flags), block);
-    }
-    m_aot->unit_module = -1;
-    for (u32 b = 0; b < 2; b++)
-      for (u32 offset = m.text; m.Holds(offset); offset += 4)
-        words[b].erase(bases[b] + offset);
-    fprintf(stderr,
-            "JitArm64 AOT static: module %u: %u blocks, %zu bytes of code, %u not the same "
-            "for two bases\n",
-            n, nblocks - blocks_before, code.size() - code_before, differs - differs_before);
-  }
-  m_mmu.SetAotFetchOverride(nullptr);
-  HLE::SetAotHookOverride(nullptr);
-  m_ppc_state.feature_flags = static_cast<CPUEmuFeatureFlags>(saved_ff);
-
-  std::vector<u32> meta_modules;
-  if (!list.modules.empty())
-  {
-    meta_modules.push_back(static_cast<u32>(list.modules.size()));
-    for (const Module& m : list.modules)
-    {
-      meta_modules.insert(meta_modules.end(), {m.text, m.nwords, m.nrelocs});
-      meta_modules.insert(meta_modules.end(), m.words, m.words + m.nwords);
-      const u32* const relocs = reinterpret_cast<const u32*>(m.relocs);
-      meta_modules.insert(meta_modules.end(), relocs, relocs + 4 * static_cast<size_t>(m.nrelocs));
-    }
-    const std::vector<u32> anchors = MakeAnchors(list.modules, fixed.segments);
-    meta_modules.insert(meta_modules.end(), anchors.begin(), anchors.end());
-  }
-  const bool full = m_aot->link_keys.size() == LINKS_MAX;
-  const std::vector<u8> meta = AotImageMeta(&code, meta_blocks, nblocks, meta_modules);
-  const bool bad = failed || unresolved || unhandled || differs || full;
-  fprintf(
-      stderr,
-      "JitArm64 AOT static: %u blocks, %zu bytes of code, %zu links%s; %u failed, %u with a host "
-      "address, %u with no base-relative code, %u not the same for two bases; %.1f s\n",
-      nblocks, code.size(), m_aot->link_keys.size(), full ? " (the table is full)" : "", failed,
-      unresolved, unhandled, differs,
-      std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
-  if (!bad)
-    AotWriteImage(code, meta);
-  fflush(stderr);
-  std::_Exit(bad ? 3 : 0);
 }
