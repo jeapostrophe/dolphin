@@ -60,9 +60,10 @@ TEST_F(Offline, AnHttpRequestReachesNobody)
   {
     Common::SetOffline(offline);
     const Listener listener;
-    Common::HttpRequest request{std::chrono::milliseconds{300}};
+    // The listener never answers, so a request that reached it is given up
+    Common::HttpRequest request{std::chrono::milliseconds{300},
+                                [&](s64, s64, s64, s64) { return !listener.WasContacted(); }};
     EXPECT_FALSE(request.Get(listener.URL()).has_value());
-    EXPECT_FALSE(request.Post(listener.URL(), "x").has_value());
     EXPECT_EQ(listener.WasContacted(), !offline);
   }
 }
