@@ -30,6 +30,7 @@ elseif(_M_ARM_64)
   add_dolphin_test(PowerPCTest
     PowerPC/DivUtilsTest.cpp
     PowerPC/PageTableHostMappingTest.cpp
+    PowerPC/JitArm64/AotModule.cpp
     PowerPC/JitArm64/AotWait.cpp
     PowerPC/JitArm64/ConvertSingleDouble.cpp
     PowerPC/JitArm64/FPRF.cpp

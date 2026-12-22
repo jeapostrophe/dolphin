@@ -115,7 +115,7 @@ void JitArm64::bx(UGeckoInstruction inst)
   if (inst.LK)
   {
     WA = gpr.GetScopedReg();
-    MOVI2R(WA, js.compilerPC + 4);
+    GuestAddress2R(WA, js.compilerPC + 4);
     STR(IndexType::Unsigned, WA, PPC_REG, PPCSTATE_OFF_SPR(SPR_LR));
   }
 
@@ -207,7 +207,7 @@ void JitArm64::bcx(UGeckoInstruction inst)
 
     if (inst.LK)
     {
-      MOVI2R(WA, js.compilerPC + 4);
+      GuestAddress2R(WA, js.compilerPC + 4);
       STR(IndexType::Unsigned, WA, PPC_REG, PPCSTATE_OFF_SPR(SPR_LR));
     }
 
@@ -282,7 +282,7 @@ void JitArm64::bcctrx(UGeckoInstruction inst)
   if (inst.LK_3)
   {
     WB = gpr.GetScopedReg();
-    MOVI2R(WB, js.compilerPC + 4);
+    GuestAddress2R(WB, js.compilerPC + 4);
     STR(IndexType::Unsigned, WB, PPC_REG, PPCSTATE_OFF_SPR(SPR_LR));
   }
 
@@ -341,7 +341,7 @@ void JitArm64::bclrx(UGeckoInstruction inst)
 
     if (inst.LK)
     {
-      MOVI2R(WB, js.compilerPC + 4);
+      GuestAddress2R(WB, js.compilerPC + 4);
       STR(IndexType::Unsigned, WB, PPC_REG, PPCSTATE_OFF_SPR(SPR_LR));
     }
 

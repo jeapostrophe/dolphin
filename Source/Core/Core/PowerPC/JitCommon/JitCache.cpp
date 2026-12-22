@@ -432,6 +432,16 @@ void JitBaseBlockCache::EraseSingleBlock(const JitBlock& block)
   block_map.erase(block_map_iter);  // The original JitBlock reference is now dangling.
 }
 
+void JitBaseBlockCache::EraseAotModule(s32 module)
+{
+  std::vector<const JitBlock*> of_module;
+  for (const auto& [address, block] : block_map)
+    if (block.aot_module == module)
+      of_module.push_back(&block);
+  for (const JitBlock* block : of_module)
+    EraseSingleBlock(*block);
+}
+
 u32* JitBaseBlockCache::GetBlockBitSet() const
 {
   return valid_block.m_valid_block.get();

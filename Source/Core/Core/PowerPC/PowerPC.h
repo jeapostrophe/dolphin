@@ -190,8 +190,12 @@ struct PowerPCState
 #ifdef _M_ARM_64
   // JitArm64's AOT form loads every host address it uses from here, off PPC_REG
   // (JitArm64_Aot.h; retro-trainer HH-34). Within an LDR's reach of the struct's start.
-  static constexpr size_t AOT_IMPORT_SLOTS = 1024;
+  static constexpr size_t AOT_IMPORT_SLOTS = 896;
   alignas(8) std::array<const void*, AOT_IMPORT_SLOTS> aot_imports{};
+  // Where each of the AOT image's modules is loaded: its base-relative code reads it from here
+  // (JitArm64_AotModules.cpp; retro-trainer RT-132). Never saved: a state load forgets it.
+  static constexpr size_t AOT_MODULES = 256;
+  std::array<u32, AOT_MODULES> aot_module_base{};
 #endif
 
   std::array<std::array<TLBEntry, TLB_SIZE / TLB_WAYS>, NUM_TLBS> tlb;

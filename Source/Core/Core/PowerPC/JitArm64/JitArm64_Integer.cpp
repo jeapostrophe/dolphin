@@ -214,7 +214,17 @@ void JitArm64::addix(UGeckoInstruction inst)
     imm <<= 16;
   }
 
-  if (a)
+  if (AotHasRelocatedHalf(js.compilerPC))
+  {
+    gpr.BindToRegister(d, a && d == a);
+    auto WA = gpr.GetScopedReg();
+    AotLoadHalf(WA, inst.OPCD == 15);
+    if (a)
+      ADD(gpr.R(d), gpr.R(a), WA);
+    else
+      MOV(gpr.R(d), WA);
+  }
+  else if (a)
   {
     gpr.BindToRegister(d, d == a);
 
@@ -878,7 +888,10 @@ void JitArm64::addic(UGeckoInstruction inst)
   gpr.BindToRegister(d, d == a);
   {
     auto WA = gpr.GetScopedReg();
-    CARRY_IF_NEEDED(ADDI2R, ADDSI2R, gpr.R(d), gpr.R(a), simm, WA);
+    if (AotLoadHalf(WA, false))
+      CARRY_IF_NEEDED(ADD, ADDS, gpr.R(d), gpr.R(a), WA);
+    else
+      CARRY_IF_NEEDED(ADDI2R, ADDSI2R, gpr.R(d), gpr.R(a), simm, WA);
   }
 
   ComputeCarry();

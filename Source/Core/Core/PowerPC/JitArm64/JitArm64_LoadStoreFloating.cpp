@@ -85,7 +85,12 @@ void JitArm64::lfXX(UGeckoInstruction inst)
   const ARM64Reg VD = fpr.RW(inst.FD, type, false);
   ARM64Reg addr_reg = ARM64Reg::W1;
 
-  if (update)
+  if (offset_reg == -1 && AotLoadHalf(addr_reg, false))
+  {
+    if (a)
+      ADD(addr_reg, addr_reg, gpr.R(a));
+  }
+  else if (update)
   {
     // Always uses RA
     if (gpr.IsImm(a) && offset_reg == -1)
@@ -284,7 +289,12 @@ void JitArm64::stfXX(UGeckoInstruction inst)
 
   ARM64Reg addr_reg = ARM64Reg::W2;
 
-  if (update)
+  if (offset_reg == -1 && AotLoadHalf(addr_reg, false))
+  {
+    if (a)
+      ADD(addr_reg, addr_reg, gpr.R(a));
+  }
+  else if (update)
   {
     // Always uses RA
     if (gpr.IsImm(a) && offset_reg == -1)

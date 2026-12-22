@@ -49,7 +49,12 @@ void JitArm64::SafeLoadToReg(u32 dest, s32 addr, s32 offsetReg, u32 flags, s32 o
   u32 imm_addr = 0;
   bool is_immediate = false;
 
-  if (offsetReg == -1)
+  if (offsetReg == -1 && AotLoadHalf(addr_reg, false))
+  {
+    if (addr != -1)
+      ADD(addr_reg, addr_reg, gpr.R(addr));
+  }
+  else if (offsetReg == -1)
   {
     if (addr != -1)
     {
@@ -197,7 +202,12 @@ void JitArm64::SafeStoreFromReg(s32 dest, u32 value, s32 regOffset, u32 flags, s
   u32 imm_addr = 0;
   bool is_immediate = false;
 
-  if (regOffset == -1)
+  if (regOffset == -1 && AotLoadHalf(addr_reg, false))
+  {
+    if (dest != -1)
+      ADD(addr_reg, addr_reg, gpr.R(dest));
+  }
+  else if (regOffset == -1)
   {
     if (dest != -1)
     {

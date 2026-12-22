@@ -7,18 +7,20 @@
 // `cores/cores.sh aot link` (the code in __TEXT,__text between rt_aot_code and rt_aot_code_end,
 // the meta in __TEXT,__const between rt_aot_meta and rt_aot_meta_end). The code is the shared
 // routines (GenerateAsm's, AOT-shaped), from offset 0, then the blocks, then the links' stubs.
-// The meta, little-endian, is ImageHeader, then u32 words: the routines' size, R_COUNT, the routine entry offsets
-// (JitArm64::AotRoutines's order, then the quantized tables'), the link count, each link's ea and
-// feature_flags (its slot is its index; "Links", below) and the offset of the links' stubs, then per
-// block
+// The meta, little-endian, is ImageHeader, then u32 words: the routines' size, R_COUNT, the routine
+// entry offsets (JitArm64::AotRoutines's order, then the quantized tables'), the link count, each
+// link's ea and feature_flags (its slot is its index; "Links", below) and the offset of the links'
+// stubs, then per block
 //   ea, feature_flags, nops, nhooks, nfacts, code_off, code_len, ops[2 * nops] (each op's address
 //   and word), hooks[2 * nhooks] (each op address HLE hooks, and its hook index), facts[4 * nfacts]
 //   ("Facts", below),
-// the ops in the order the analyzer left them. A block's key is its address, feature flags, ops and
-// hooks: the hooks are the game's symbol state where it was compiled (HLE::GetHookByFunctionAddress),
-// which changes as the game runs, and they change the code. A load refuses an image unless each checked header
-// field is this core's (CheckHeader names the first that differs, with both values); a block is
-// installed only where the analyzer, run on live memory, gives exactly its ops, and its facts hold.
+// the ops in the order the analyzer left them; and, in an image with modules, those after the last
+// block (JitArm64_AotModules.cpp, whose blocks are keyed by module and offset). A block's key is
+// its address, feature flags, ops and hooks: the hooks are the game's symbol state where it was
+// compiled (HLE::GetHookByFunctionAddress), which changes as the game runs, and they change the
+// code. A load refuses an image unless each checked header field is this core's (CheckHeader names
+// the first that differs, with both values); a block is installed only where the analyzer, run on
+// live memory, gives exactly its ops, and its facts hold.
 //
 // Growing an image (retro-trainer PLAN RT-129). An image is its own growable form: its meta holds
 // every link in slot order and every block's whole record, so nothing is kept beside it. A shape
@@ -281,7 +283,8 @@ static bool ReadMeta(const std::string& prefix, MetaFile* out)
 
 // The links of a meta's words, in slot order, into `keys`: the index of the word after them and
 // their stubs' offset (where the blocks begin), or 0 for words that end inside them or name
-// another routine table or more links than LINKS_MAX.
+// another routine table, more links than LINKS_MAX or a module's (an image with modules is made
+// whole, from a static list, never grown or re-emitted).
 static size_t MetaLinks(const std::vector<u32>& words, std::vector<u64>* keys)
 {
   size_t w = 2 + R_COUNT;
@@ -291,7 +294,11 @@ static size_t MetaLinks(const std::vector<u32>& words, std::vector<u64>* keys)
   if (nlinks > LINKS_MAX || words.size() - w < 2ULL * nlinks + 1)
     return 0;
   for (u32 k = 0; k < nlinks; k++, w += 2)
+  {
+    if (ModuleOf(words[w + 1]) >= 0)
+      return 0;
     keys->push_back(AotKey(words[w], words[w + 1]));
+  }
   return w + 1;
 }
 
@@ -388,13 +395,19 @@ static u64 LayoutHash()
     h = Fnv64(v, sizeof(v), h);
   };
 #define AOT_MEMBER(m) add(#m, offsetof(PowerPC::PowerPCState, m), sizeof(PowerPC::PowerPCState::m));
+  // clang-format off
   AOT_MEMBER(pc) AOT_MEMBER(npc) AOT_MEMBER(stored_stack_pointer) AOT_MEMBER(gather_pipe_ptr)
   AOT_MEMBER(gather_pipe_base_ptr) AOT_MEMBER(gpr) AOT_MEMBER(ps) AOT_MEMBER(cr) AOT_MEMBER(msr)
   AOT_MEMBER(fpscr) AOT_MEMBER(feature_flags) AOT_MEMBER(Exceptions) AOT_MEMBER(downcount)
   AOT_MEMBER(xer_ca) AOT_MEMBER(xer_so_ov) AOT_MEMBER(xer_stringctrl) AOT_MEMBER(reserve_address)
   AOT_MEMBER(reserve) AOT_MEMBER(pagetable_update_pending) AOT_MEMBER(m_enable_dcache)
-  AOT_MEMBER(sr) AOT_MEMBER(spr) AOT_MEMBER(mem_ptr) AOT_MEMBER(aot_imports)
+  AOT_MEMBER(sr) AOT_MEMBER(spr) AOT_MEMBER(mem_ptr)
+  // clang-format on
 #undef AOT_MEMBER
+      // the import slots and the modules' bases after them
+      add("aot_imports", offsetof(PowerPC::PowerPCState, aot_imports),
+          sizeof(PowerPC::PowerPCState::aot_imports) +
+              sizeof(PowerPC::PowerPCState::aot_module_base));
   add("PowerPCState", 0, sizeof(PowerPC::PowerPCState));
   add("JitBlockData::feature_flags", offsetof(JitBlockData, feature_flags), 4);
   add("JitBlockData::effectiveAddress", offsetof(JitBlockData, effectiveAddress), 4);
@@ -652,30 +665,46 @@ bool JitArm64::AotAddLink(u64 key)
 
 const u8* JitArm64::AotLinkStub(u32 k) const
 {
-  return m_aot->link_stubs + LINK_STUB_SIZE * k;
+  return m_aot->link_stubs + m_aot->link_stub_size * k;
 }
 
 void JitArm64::AotEmitLinkStub(u8* at, u32 k)
 {
   const u32 destination = static_cast<u32>(m_aot->link_keys[k]);
-  ARM64XEmitter e(at, at + LINK_STUB_SIZE);
+  const s32 module = ModuleOf(static_cast<u32>(m_aot->link_keys[k] >> 32));
+  const u8* end = at + m_aot->link_stub_size;
+  ARM64XEmitter e(at, at + m_aot->link_stub_size);
   e.SetAotResolver(&m_aot->imports);
-  e.MOVZ(DISPATCHER_PC, destination & 0xffff);
-  e.MOVK(DISPATCHER_PC, destination >> 16, ShiftAmount::Shift16);
+  if (module >= 0)
+  {
+    AotModuleAddress(e, DISPATCHER_PC, static_cast<u32>(module), destination);
+  }
+  else
+  {
+    e.MOVZ(DISPATCHER_PC, destination & 0xffff);
+    e.MOVK(DISPATCHER_PC, destination >> 16, ShiftAmount::Shift16);
+  }
   e.AotLoadImport(ARM64Reg::X30, dispatcher_no_timing_check, "link stub");
   e.BR(ARM64Reg::X30);
-  ASSERT(e.GetCodePtr() == at + LINK_STUB_SIZE);
+  while (e.GetCodePtr() < end)
+    e.BRK(101);
+  ASSERT(e.GetCodePtr() == end && !e.HasWriteFailed());
 }
 
 u32 JitArm64::AotLinkSlot(u32 destination)
 {
-  const u64 key = AotKey(destination, m_ppc_state.feature_flags);
+  const u64 key = AotLinkKey(destination);
   if (const auto it = m_aot->link_slot_of.find(key); it != m_aot->link_slot_of.end())
     return it->second;
   // The table is full (the shape run's exits from here on went to the dispatcher, and its log
   // names no more links), or, in emit, a link the log does not name (the emit refuses the image)
   if (m_aot->link_keys.size() == LINKS_MAX)
     return UINT32_MAX;
+  if (!GetSettings().static_list.empty())
+  {
+    AotAddLink(key);
+    return static_cast<u32>(m_aot->link_keys.size() - 1);
+  }
   if (m_aot->mode != Mode::Shape)
   {
     m_aot->stats.link_misses++;
@@ -697,7 +726,7 @@ u32 JitArm64::AotLinkSlot(u32 destination)
 
 void JitArm64::AotLink(const JitBlock& block)
 {
-  const u64 key = AotKey(block.effectiveAddress, block.feature_flags);
+  const u64 key = AotBlockKey(block);
   if (const auto it = m_aot->link_slot_of.find(key); it != m_aot->link_slot_of.end())
     m_aot->link_table[it->second] = block.normalEntry;
 }
@@ -706,7 +735,7 @@ void JitArm64::AotUnlink(const JitBlock& block)
 {
   if (!m_aot || !m_aot->link_table)
     return;
-  const u64 key = AotKey(block.effectiveAddress, block.feature_flags);
+  const u64 key = AotBlockKey(block);
   if (const auto it = m_aot->link_slot_of.find(key);
       it != m_aot->link_slot_of.end() && m_aot->link_table[it->second] == block.normalEntry)
   {
@@ -800,7 +829,8 @@ void JitArm64::AotSkipWait(u32 destination)
     case 34:  // lbz
     case 40:  // lhz
     case 42:  // lha
-      if (inst.RA == 0 || values == MAX_VALUES)
+      // (nor one at an offset that moves with a module: its immediate is no constant)
+      if (inst.RA == 0 || values == MAX_VALUES || AotHasRelocatedHalf(op->address))
         return;
       bases[inst.RA] = true;
       written[inst.RD] = true;
@@ -925,7 +955,16 @@ bool JitArm64::AotFact(Fact kind, u32 a, u32 b)
   if (!m_aot)
     return AotFactLive(kind, a, b, js.blockStart);
   bool answer;
-  if (m_aot->mode == Mode::Emit && m_aot->emit_facts)
+  if (!GetSettings().static_list.empty())
+  {
+    // What a static image assumes, checked where a block is installed like any fact: the cached
+    // mirror of the two RAMs is plain RAM, and GQR0 holds 0 (the SDK's float quantizer), no other
+    answer = kind == Fact::Ram ? (a >= 0x80000000 && a + (b >> 3) <= 0x81800000) ||
+                                     (a >= 0x90000000 && a + (b >> 3) <= 0x94000000) :
+                                 code_block.m_gqr_used.Count() == 1 && code_block.m_gqr_used[0] &&
+                                     !code_block.m_gqr_modified[0];
+  }
+  else if (m_aot->mode == Mode::Emit && m_aot->emit_facts)
   {
     const std::vector<u32>& logged = *m_aot->emit_facts;
     size_t& i = m_aot->emit_fact;
@@ -992,7 +1031,7 @@ bool JitArm64::AotSeedLinks(const std::string& from, std::string* why)
   std::vector<u64> keys;
   if (!MetaLinks(meta.words, &keys))
   {
-    *why = fmt::format("the image {}.meta ends inside its link table", from);
+    *why = fmt::format("the image {}.meta ends inside its link table, or has modules", from);
     return false;
   }
   for (const u64 key : keys)
@@ -1215,10 +1254,9 @@ bool JitArm64::AotOpenImage(const std::string& path, std::string* why)
     if (!AotAddLink(AotKey(w[0], w[1])))
       return refuse(fmt::format("links: link {} ({:08x}) is listed twice", k, w[0]));
   }
-  if (end - w < 1 || w[0] < routines_size ||
-      static_cast<u64>(w[0]) + static_cast<u64>(LINK_STUB_SIZE) * nlinks > got.code_size)
-    return refuse("links: their stubs are not inside the code");
-  m_aot->link_stubs = code + *w++;
+  if (end - w < 1)
+    return refuse("links: the meta ends before their stubs' offset");
+  const u32 stubs_off = *w++;
   m_aot->image_blocks.clear();
   for (u32 i = 0; i < got.nblocks; i++)
   {
@@ -1233,6 +1271,13 @@ bool JitArm64::AotOpenImage(const std::string& path, std::string* why)
     m_aot->image_blocks.emplace(AotKey(b.ea, b.feature_flags), b);
     w = b.facts + 4 * b.nfacts;
   }
+  if (std::string bad; !AotReadModules(w, end, &bad))
+    return refuse("modules: " + bad);
+  if (stubs_off < routines_size ||
+      static_cast<u64>(stubs_off) + static_cast<u64>(m_aot->link_stub_size) * nlinks >
+          got.code_size)
+    return refuse("links: their stubs are not inside the code");
+  m_aot->link_stubs = code + stubs_off;
   m_aot->image_handle = handle;
   m_aot->image_code = code;
   m_aot->image_code_size = static_cast<size_t>(code_end - code);
@@ -1262,34 +1307,13 @@ void JitArm64::AotMiss(u32 em_address)
     m_system.GetJitInterface().UpdateMembase();
     return;
   }
-  const u64 key = AotKey(em_address, m_ppc_state.feature_flags);
-  const auto [lo, hi] = m_aot->image_blocks.equal_range(key);
-  const std::vector<u32> hooks = lo == hi ? std::vector<u32>{} : AotBlockHooks();
-  for (auto it = lo; it != hi; ++it)
-  {
-    const ImageBlock& ib = it->second;
-    if (ib.nops != code_block.m_num_instructions || 2 * ib.nhooks != hooks.size() ||
-        !std::equal(hooks.begin(), hooks.end(), ib.hooks))
-      continue;
-    bool same = true;
-    for (u32 i = 0; i < ib.nops && same; i++)
-      same = ib.ops[2 * i] == m_code_buffer[i].address && ib.ops[2 * i + 1] == m_code_buffer[i].inst.hex;
-    if (!same)
-      continue;
-    if (!AotFactsHold(ib, em_address))
-    {
-      m_aot->stats.fact_refusals++;
-      continue;
-    }
-    JitBlock* b = blocks.AllocateBlock(em_address);
-    b->normalEntry = const_cast<u8*>(m_aot->image_code + ib.code_off);
-    b->near_begin = b->near_end = b->far_begin = b->far_end = nullptr;
-    blocks.FinalizeBlock(*b, false, code_block, m_code_buffer);
-    AotLink(*b);
-    m_aot->stats.installs++;
+  const u32 ff = m_ppc_state.feature_flags;
+  if (AotTryInstall(em_address, AotKey(em_address, ff), -1, 0) || AotFindModule(em_address))
     return;
-  }
   m_aot->stats.misses++;
+  // Named, so a miss is a report of the address: a root the image's maker did not have
+  if (m_aot->stats.misses <= 64 && m_aot->mode != Mode::Load)
+    fprintf(stderr, "JitArm64 AOT: missed %08x (feature flags %x)\n", em_address, ff);
   if (m_aot->mode == Mode::Load)
   {
     fprintf(stderr, "JitArm64 AOT: miss at %08x (feature flags %x)\n", em_address,
@@ -1300,6 +1324,54 @@ void JitArm64::AotMiss(u32 em_address)
   }
   m_aot->stats.interp_blocks++;
   m_aot_ci->AotExecuteOneBlock();
+}
+
+// Installs the block of `key` whose ops, hooks and facts are those of the block just analyzed at
+// `em_address`; false when the image has none. A module's ops are compared as they stand with the
+// module at `base`.
+bool JitArm64::AotTryInstall(u32 em_address, u64 key, s32 module, u32 base)
+{
+  const auto [lo, hi] = m_aot->image_blocks.equal_range(key);
+  if (lo == hi)
+    return false;
+  const Module* const m = module < 0 ? nullptr : &m_aot->modules[module];
+  const std::vector<u32> hooks = AotBlockHooks();
+  for (auto it = lo; it != hi; ++it)
+  {
+    const ImageBlock& ib = it->second;
+    if (ib.nops != code_block.m_num_instructions || 2 * ib.nhooks != hooks.size() ||
+        !std::equal(hooks.begin(), hooks.end(), ib.hooks))
+      continue;
+    bool same = true;
+    for (u32 i = 0; i < ib.nops && same; i++)
+    {
+      u32 address = ib.ops[2 * i], word = ib.ops[2 * i + 1];
+      if (m && m->Holds(address))
+      {
+        word = m->WordAt(address, base);
+        address += base;
+      }
+      same = address == m_code_buffer[i].address && word == m_code_buffer[i].inst.hex;
+    }
+    if (!same)
+      continue;
+    if (!AotFactsHold(ib, em_address))
+    {
+      m_aot->stats.fact_refusals++;
+      continue;
+    }
+    if (m && !AotPlaceModule(static_cast<u32>(module), base))
+      return false;
+    JitBlock* b = blocks.AllocateBlock(em_address);
+    b->aot_module = module;
+    b->normalEntry = const_cast<u8*>(m_aot->image_code + ib.code_off);
+    b->near_begin = b->near_end = b->far_begin = b->far_end = nullptr;
+    blocks.FinalizeBlock(*b, false, code_block, m_code_buffer);
+    AotLink(*b);
+    m_aot->stats.installs++;
+    return true;
+  }
+  return false;
 }
 
 // The HLE hooks at the ops of the block just analyzed: (address, hook index) pairs.
@@ -1357,11 +1429,13 @@ void JitArm64::AotReport()
 {
   const auto& s = m_aot->stats;
   fprintf(stderr,
-          "JitArm64 AOT stats: %" PRIu64 " compiled (%" PRIu64 " with an unresolved host address), %" PRIu64
-          " installed, %" PRIu64 " missed, %" PRIu64 " interpreted; %zu links, %" PRIu64
-          " unlinked; %" PRIu64 " image blocks whose facts did not hold; %" PRIu64 " exits that skip a wait\n",
+          "JitArm64 AOT stats: %" PRIu64 " compiled (%" PRIu64
+          " with an unresolved host address), %" PRIu64 " installed, %" PRIu64 " missed, %" PRIu64
+          " interpreted; %zu links, %" PRIu64 " unlinked; %" PRIu64
+          " image blocks whose facts did not hold; %" PRIu64
+          " exits that skip a wait; %" PRIu64 " module moves\n",
           s.compiled, s.unresolved_blocks, s.installs, s.misses, s.interp_blocks,
-          m_aot->link_keys.size(), s.unlinks, s.fact_refusals, s.waits);
+          m_aot->link_keys.size(), s.unlinks, s.fact_refusals, s.waits, s.module_moves);
 }
 
 void JitArm64::AotShutdown()
@@ -1461,6 +1535,8 @@ void JitArm64::AotEmit()
   }
   fprintf(stderr, "JitArm64 AOT emit: self-test passed (the Cached Interpreter's blocks are in "
                   "the block bitset, and invalidated with it)\n");
+  if (!cfg.static_list.empty())
+    AotEmitStatic();
   const bool from_image = !cfg.from.empty();
   // an image grown by a log: both sources of records
   const bool grown = from_image && !cfg.log.empty();
@@ -1810,34 +1886,7 @@ void JitArm64::AotEmit()
   }
   m_ppc_state.feature_flags = static_cast<CPUEmuFeatureFlags>(saved_ff);
 
-  const u32 stubs_off = static_cast<u32>(code.size());
-  code.resize(code.size() + LINK_STUB_SIZE * m_aot->link_keys.size());
-  for (u32 k = 0; k < m_aot->link_keys.size(); k++)
-    AotEmitLinkStub(code.data() + stubs_off + LINK_STUB_SIZE * k, k);
-
-  std::vector<u8> meta(sizeof(ImageHeader));
-  u8 core_uuid[16];
-  if ((!cfg.core_uuid.empty() && !ParseHex16(cfg.core_uuid, core_uuid)) ||
-      !AotHeader(meta.data(), static_cast<u32>(recs.size()), static_cast<u32>(code.size()),
-                 cfg.core_uuid.empty() ? nullptr : core_uuid))
-  {
-    fprintf(stderr, "JitArm64 AOT emit: no LC_UUID, or DOLPHIN_AOT_CORE_UUID is not one\n");
-    std::exit(2);
-  }
-  std::vector<u32> body = {static_cast<u32>(m_aot->routines_size), R_COUNT};
-  for (u32 i = 0; i < R_COUNT; i++)
-    body.push_back(static_cast<u32>(m_aot->routines[i] - m_aot->routines_begin));
-  body.push_back(static_cast<u32>(m_aot->link_keys.size()));
-  for (const u64 key : m_aot->link_keys)
-    body.insert(body.end(), {static_cast<u32>(key), static_cast<u32>(key >> 32)});
-  body.push_back(stubs_off);
-  body.insert(body.end(), meta_blocks.begin(), meta_blocks.end());
-  const u8* bb = reinterpret_cast<const u8*>(body.data());
-  meta.insert(meta.end(), bb, bb + 4 * body.size());
-
-  const std::string code_path = cfg.image + ".code", meta_path = cfg.image + ".meta";
-  remove(code_path.c_str());
-  remove(meta_path.c_str());
+  const std::vector<u8> meta = AotImageMeta(&code, meta_blocks, static_cast<u32>(recs.size()), {});
   if (m_aot->stats.link_misses)
     fprintf(stderr, "JitArm64 AOT emit: %" PRIu64 " exits to a link the log does not name\n",
             m_aot->stats.link_misses);
@@ -1867,19 +1916,58 @@ void JitArm64::AotEmit()
             bad || cfg.corrupt ? "" : "; every other block is its code, byte for byte");
   }
   if (!bad || cfg.corrupt)
-  {
-    FILE* c = fopen(code_path.c_str(), "wb");
-    FILE* m = fopen(meta_path.c_str(), "wb");
-    if (!c || !m || fwrite(code.data(), 1, code.size(), c) != code.size() ||
-        fwrite(meta.data(), 1, meta.size(), m) != meta.size())
-    {
-      fprintf(stderr, "JitArm64 AOT emit: cannot write %s\n", cfg.image.c_str());
-      std::_Exit(2);
-    }
-    fclose(c);
-    fclose(m);
-    fprintf(stderr, "JitArm64 AOT emit: wrote %s and %s\n", code_path.c_str(), meta_path.c_str());
-  }
+    AotWriteImage(code, meta);
   fflush(stderr);
   std::_Exit(bad && !cfg.corrupt ? 3 : 0);
+}
+
+std::vector<u8> JitArm64::AotImageMeta(std::vector<u8>* code, const std::vector<u32>& meta_blocks,
+                                       u32 nblocks, const std::vector<u32>& meta_modules)
+{
+  const Settings& cfg = GetSettings();
+  remove((cfg.image + ".code").c_str());
+  remove((cfg.image + ".meta").c_str());
+  const u32 stubs_off = static_cast<u32>(code->size());
+  code->resize(code->size() + static_cast<size_t>(m_aot->link_stub_size) * m_aot->link_keys.size());
+  for (u32 k = 0; k < m_aot->link_keys.size(); k++)
+    AotEmitLinkStub(code->data() + stubs_off + m_aot->link_stub_size * k, k);
+
+  std::vector<u8> meta(sizeof(ImageHeader));
+  u8 core_uuid[16];
+  if ((!cfg.core_uuid.empty() && !ParseHex16(cfg.core_uuid, core_uuid)) ||
+      !AotHeader(meta.data(), nblocks, static_cast<u32>(code->size()),
+                 cfg.core_uuid.empty() ? nullptr : core_uuid))
+  {
+    fprintf(stderr, "JitArm64 AOT emit: no LC_UUID, or DOLPHIN_AOT_CORE_UUID is not one\n");
+    std::exit(2);
+  }
+  std::vector<u32> body = {static_cast<u32>(m_aot->routines_size), R_COUNT};
+  for (u32 i = 0; i < R_COUNT; i++)
+    body.push_back(static_cast<u32>(m_aot->routines[i] - m_aot->routines_begin));
+  body.push_back(static_cast<u32>(m_aot->link_keys.size()));
+  for (const u64 key : m_aot->link_keys)
+    body.insert(body.end(), {static_cast<u32>(key), static_cast<u32>(key >> 32)});
+  body.push_back(stubs_off);
+  body.insert(body.end(), meta_blocks.begin(), meta_blocks.end());
+  body.insert(body.end(), meta_modules.begin(), meta_modules.end());
+  const u8* bb = reinterpret_cast<const u8*>(body.data());
+  meta.insert(meta.end(), bb, bb + 4 * body.size());
+  return meta;
+}
+
+void JitArm64::AotWriteImage(const std::vector<u8>& code, const std::vector<u8>& meta)
+{
+  const std::string& image = GetSettings().image;
+  const std::string code_path = image + ".code", meta_path = image + ".meta";
+  FILE* c = fopen(code_path.c_str(), "wb");
+  FILE* m = fopen(meta_path.c_str(), "wb");
+  if (!c || !m || fwrite(code.data(), 1, code.size(), c) != code.size() ||
+      fwrite(meta.data(), 1, meta.size(), m) != meta.size())
+  {
+    fprintf(stderr, "JitArm64 AOT emit: cannot write %s\n", image.c_str());
+    std::_Exit(2);
+  }
+  fclose(c);
+  fclose(m);
+  fprintf(stderr, "JitArm64 AOT emit: wrote %s and %s\n", code_path.c_str(), meta_path.c_str());
 }

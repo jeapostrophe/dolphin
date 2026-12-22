@@ -108,6 +108,9 @@ struct JitBlock : public JitBlockData
   std::vector<std::pair<u32, UGeckoInstruction>> original_buffer;
 
   std::unique_ptr<ProfileData> profile_data;
+
+  // JitArm64's AOT load: the image's module whose code this is (JitArm64_AotModules.cpp), or -1.
+  s32 aot_module = -1;
 };
 
 typedef void (*CompiledCode)();
@@ -199,6 +202,8 @@ public:
   }
   void ErasePhysicalRange(u32 address, u32 length);
   void EraseSingleBlock(const JitBlock& block);
+  // Every block of the AOT image's module `module` (JitBlock::aot_module).
+  void EraseAotModule(s32 module);
 
   u32* GetBlockBitSet() const;
 

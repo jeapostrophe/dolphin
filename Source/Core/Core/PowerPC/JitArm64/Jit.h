@@ -371,9 +371,12 @@ protected:
   // Whether the block code_block holds, at `ea`, may assume its one GQR is 0 (checked at its start)
   bool AssumesNoPairedQuantize(u32 ea) const;
   void AotLink(const JitBlock& block);
+  // The key of an exit to `destination` from the code being compiled, and of an installed block.
+  u64 AotLinkKey(u32 destination) const;
+  u64 AotBlockKey(const JitBlock& block) const;
   // The next slot for `key`; false when the table is full or holds it already.
   bool AotAddLink(u64 key);
-  // Link k's stub's code at `at` (LINK_STUB_SIZE bytes; the caller makes it executable).
+  // Link k's stub's code at `at` (link_stub_size bytes; the caller makes it executable).
   void AotEmitLinkStub(u8* at, u32 k);
   const u8* AotLinkStub(u32 k) const;
   std::vector<u32> AotBlockHooks() const;
@@ -382,6 +385,40 @@ protected:
   void AotShutdown();
   bool AotSelfTest(std::string* why);
   [[noreturn]] void AotEmit();
+  // The image of `code` (the routines, then the blocks; the links' stubs are added here) and of
+  // `meta_blocks`, `nblocks` records: its meta; and its two files, written.
+  std::vector<u8> AotImageMeta(std::vector<u8>* code, const std::vector<u32>& meta_blocks,
+                               u32 nblocks, const std::vector<u32>& meta_modules);
+  void AotWriteImage(const std::vector<u8>& code, const std::vector<u8>& meta);
+
+  // Modules (JitArm64_AotModules.cpp). In the compiler: `rd` = a guest address the code names by
+  // where it is (a PC, a branch's target), from the module's base where it moves with it;
+  void GuestAddress2R(Arm64Gen::ARM64Reg rd, u32 address);
+  static void AotModuleAddress(Arm64Gen::ARM64XEmitter& e, Arm64Gen::ARM64Reg rd, u32 module,
+                               u32 offset);
+  // the offset of an address inside the module being compiled;
+  std::optional<u32> AotUnitOffset(u32 address) const;
+  // whether the op there has an immediate that moves with the base; that immediate of the op being
+  // compiled in `rd`, sign-extended or (`shifted`) in the upper half, false where it has none;
+  bool AotHasRelocatedHalf(u32 address) const;
+  bool AotLoadHalf(Arm64Gen::ARM64Reg rd, bool shifted);
+  // and what the compiler has no base-relative code for: the emit writes no image.
+  void AotUnhandled(u32 address, const char* what);
+  // At run time: the image's block of `key` at `em_address` when its words, hooks and facts are
+  // there, installed (a block of module `module`, or -1, loaded at `base`);
+  bool AotTryInstall(u32 em_address, u64 key, s32 module, u32 base);
+  // the module whose words are around `em_address`, found by content, its base set, its block there
+  // installed; no module placed any more.
+  bool AotFindModule(u32 em_address);
+  // one module's base, its blocks installed at another one dropped; false once it flips between
+  // bases;
+  bool AotPlaceModule(u32 module, u32 base);
+  void AotForgetModules();
+  bool AotReadModules(const u32* words, const u32* end, std::string* why);
+  // The RAM `em_address` is in and its offset there, or none; whether a module's text is at `base`.
+  std::span<const u8> AotLiveRam(u32 em_address, u32* at);
+  bool AotModuleIsAt(const JitArm64Aot::Module& m, u32 base);
+  [[noreturn]] void AotEmitStatic();
   // Space for a table of 8 quantized routines, `which` of AotQuantizedTables(): in the code, or for
   // the AOT form data outside it, so the code holds no address.
   const u8** QuantizedTable(int which);

@@ -85,6 +85,8 @@ struct Settings
                           // the image (the emitting build's own when empty)
   u32 corrupt = 0;  // DOLPHIN_AOT_CORRUPT (hex); emit: this block's code gets one instruction
                     // changed (a red receipt)
+  std::string static_list;  // DOLPHIN_AOT_STATIC; emit: the words and entries to compile, instead
+                            // of any record (JitArm64_AotModules.cpp, "The static list")
   std::string from;  // DOLPHIN_AOT_FROM; emit: an earlier image's prefix (<from>.code and
                      // <from>.meta), whose blocks and links are the records instead of a log's,
                      // or, with a log, before its; shape: the image whose links seed the run
@@ -131,12 +133,62 @@ constexpr u32 LINKS_MAX = LINKS_GROUP * LINKS_GROUPS;
 // Each link's stub, its slot's value while its block is not there: DISPATCHER_PC = the link's
 // address, then the dispatcher's lookup (4 instructions).
 constexpr u32 LINK_STUB_SIZE = 16;
+// In an image with modules (JitArm64_AotModules.cpp): a module's link builds its address from the
+// module's base (5 instructions), and every stub has that size.
+constexpr u32 MODULE_LINK_STUB_SIZE = 20;
 
-// A block's, or a link's, key: its address and the feature flags it runs under.
+// A block's, or a link's, key: its address and the feature flags it runs under. A module's
+// (JitArm64_AotModules.cpp): its offset in the module, and ModuleFlags for the flags.
 constexpr u64 AotKey(u32 ea, u32 feature_flags)
 {
   return static_cast<u64>(feature_flags) << 32 | ea;
 }
+
+constexpr u32 ModuleFlags(u32 module, u32 feature_flags)
+{
+  return (module + 1) << 8 | feature_flags;
+}
+// The module of a key's or a block record's flags, or -1.
+constexpr s32 ModuleOf(u32 flags)
+{
+  return static_cast<s32>(flags >> 8) - 1;
+}
+
+// One word of a module's code its loader rewrote: the word's offset, the relocation's ELF type
+// (R_PPC_ADDR32 and its halves, REL24, REL14), and its target, an offset in the module unless
+// `absolute`.
+struct ModuleReloc
+{
+  u32 at, type, absolute, value;
+};
+
+// A code file of the disc the game loads where its heap has room: its text, as the file holds it.
+struct Module
+{
+  u32 text = 0, nwords = 0;  // the text's offset in the module, and its words
+  const u32* words = nullptr;
+  const ModuleReloc* relocs = nullptr;  // by offset
+  u32 nrelocs = 0;
+  // Where it is loaded, once found
+  bool placed = false;
+  u32 base = 0;
+  u32 moves = 0;
+
+  bool Holds(u32 offset) const { return offset >= text && offset - text < 4 * nwords; }
+  const ModuleReloc* RelocAt(u32 offset) const;
+  // The word at `offset` of the module loaded at `at_base`
+  u32 WordAt(u32 offset, u32 at_base) const;
+  // Whether each of its relocated branches reaches its target from there: past a branch's reach a
+  // word holds another target, and no game loads it so
+  bool BranchesReach(u32 at_base) const;
+};
+
+// A run of a module's words that nothing rewrites and that occurs once in the game's code
+struct ModuleAnchor
+{
+  u32 module, offset;
+};
+constexpr u32 ANCHOR_WORDS = 6;
 
 class Imports final : public Arm64Gen::AotImportResolver
 {
@@ -165,7 +217,7 @@ enum class Fact : u32
 struct ImageBlock
 {
   u32 ea, feature_flags, nops, nhooks, nfacts, code_off, code_len;
-  const u32* ops;    // 2 * nops words: each op's address and instruction
+  const u32* ops;    // 2 * nops words: each op's address and instruction (a module's: Module)
   const u32* hooks;  // 2 * nhooks words: an op's address and its HLE hook index, where it has one
   const u32* facts;  // 4 * nfacts words, in the order the compile asked them
 };
@@ -191,6 +243,16 @@ struct State
   // the links an image gave before any of this run's (a seeded shape run, an emit from an image)
   size_t seed_links = 0;
   const u8* link_stubs = nullptr;
+  u32 link_stub_size = LINK_STUB_SIZE;
+  // Modules: the image's, their anchors by hash, and, in an emit, the one being compiled, whether
+  // the op being compiled took its relocated immediate from the base, and what found no
+  // base-relative code
+  std::vector<Module> modules;
+  std::unordered_map<u64, ModuleAnchor> anchors;
+  s32 unit_module = -1;
+  u32 unit_base = 0;
+  bool half_loaded = false;
+  u32 unhandled_in_unit = 0;
   // the compile's facts, as it asks them; emit answers from its record's (emit_facts)
   std::vector<u32> facts;
   const std::vector<u32>* emit_facts = nullptr;
@@ -199,7 +261,8 @@ struct State
   struct
   {
     u64 compiled = 0, unresolved_blocks = 0, installs = 0, misses = 0, interp_blocks = 0,
-        link_misses = 0, unlinks = 0, fact_refusals = 0, waits = 0;
+        link_misses = 0, unlinks = 0, fact_refusals = 0, waits = 0,
+        module_moves = 0;
   } stats;
 };
 

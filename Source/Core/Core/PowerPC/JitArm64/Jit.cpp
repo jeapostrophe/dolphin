@@ -189,6 +189,7 @@ void JitArm64::ClearCache()
     // load, interp: no code cache; the image's blocks are installed again as they are reached
     blocks.Clear();
     blocks.ClearRangesToFree();
+    AotForgetModules();
     if (m_aot_ci)
       m_aot_ci->ClearCache();
     RefreshConfig();
@@ -298,7 +299,7 @@ void JitArm64::FallBackToInterpreter(UGeckoInstruction inst)
   {
     // also flush the program counter
     auto WA = gpr.GetScopedReg();
-    MOVI2R(WA, js.compilerPC);
+    GuestAddress2R(WA, js.compilerPC);
     STR(IndexType::Unsigned, WA, PPC_REG, PPCSTATE_OFF(pc));
     ADD(WA, WA, 4);
     STR(IndexType::Unsigned, WA, PPC_REG, PPCSTATE_OFF(npc));
@@ -334,7 +335,7 @@ void JitArm64::FallBackToInterpreter(UGeckoInstruction inst)
       LDR(IndexType::Unsigned, WA, PPC_REG, PPCSTATE_OFF(npc));
       {
         auto WB = gpr.GetScopedReg();
-        MOVI2R(WB, js.compilerPC + 4);
+        GuestAddress2R(WB, js.compilerPC + 4);
         CMP(WB, WA);
       }
       FixupBranch c = B(CC_EQ);
@@ -359,6 +360,8 @@ void JitArm64::HLEFunction(u32 hook_index)
   gpr.Flush(FlushMode::Full, ARM64Reg::INVALID_REG);
   fpr.Flush(FlushMode::Full, ARM64Reg::INVALID_REG);
 
+  if (AotUnitOffset(js.compilerPC))
+    AotUnhandled(js.compilerPC, "an HLE hook");  // the hook is given a constant address
   ABI_CallFunction(&HLE::ExecuteFromJIT, js.compilerPC, hook_index, &m_system);
 }
 
@@ -559,7 +562,7 @@ void JitArm64::WriteExit(u32 destination, bool LK, u32 exit_address_after_return
     const u32 k = AotLinkSlot(destination);
     if (k == UINT32_MAX)  // the table is full: the dispatcher's lookup
     {
-      MOVI2R(DISPATCHER_PC, destination);
+      GuestAddress2R(DISPATCHER_PC, destination);
       B(dispatcher);
       return;
     }
@@ -571,7 +574,7 @@ void JitArm64::WriteExit(u32 destination, bool LK, u32 exit_address_after_return
     LDR(IndexType::Unsigned, ARM64Reg::X30, ARM64Reg::X30, k % JitArm64Aot::LINKS_GROUP * 8);
     BR(ARM64Reg::X30);
     SetJumpTarget(out_of_time);
-    MOVI2R(DISPATCHER_PC, destination);
+    GuestAddress2R(DISPATCHER_PC, destination);
     B(do_timing);
     return;
   }
@@ -878,7 +881,7 @@ void JitArm64::WriteBLRExit(Arm64Gen::ARM64Reg dest)
 
 void JitArm64::WriteExceptionExit(u32 destination, bool only_external, bool always_exception)
 {
-  MOVI2R(DISPATCHER_PC, destination);
+  GuestAddress2R(DISPATCHER_PC, destination);
   WriteExceptionExit(DISPATCHER_PC, only_external, always_exception);
 }
 
@@ -1131,6 +1134,7 @@ void JitArm64::Jit(u32 em_address, bool clear_cache_and_retry_on_failure)
       m_aot->imports.unit_begin = near_start;
       m_aot->imports.unresolved_in_unit = 0;
       m_aot->facts.clear();
+      m_aot->unhandled_in_unit = 0;
     }
 
     JitBlock* b = blocks.AllocateBlock(em_address);
@@ -1308,7 +1312,7 @@ bool JitArm64::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
       FixupBranch fail = B();
       SwitchToFarCode();
       SetJumpTarget(fail);
-      MOVI2R(DISPATCHER_PC, js.blockStart);
+      GuestAddress2R(DISPATCHER_PC, js.blockStart);
       STR(IndexType::Unsigned, DISPATCHER_PC, PPC_REG, PPCSTATE_OFF(pc));
       ABI_CallFunction(&JitInterface::CompileExceptionCheckFromJIT, &m_system.GetJitInterface(),
                        static_cast<u32>(JitInterface::ExceptionType::PairedQuantize));
@@ -1500,11 +1504,18 @@ bool JitArm64::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
       }
       else
       {
+        // An operand that moves with the module's base is no constant (JitArm64_AotModules.cpp)
+        const bool relocated = AotHasRelocatedHalf(op.address);
         const JitCommon::ConstantPropagationResult constant_propagation_result =
-            m_constant_propagation.EvaluateInstruction(op.inst, opinfo->flags);
+            relocated ? JitCommon::ConstantPropagationResult{} :
+                        m_constant_propagation.EvaluateInstruction(op.inst, opinfo->flags);
 
+        if (relocated)
+          m_aot->half_loaded = false;
         if (!constant_propagation_result.instruction_fully_executed)
           CompileInstruction(op);
+        if (relocated && !m_aot->half_loaded)
+          AotUnhandled(op.address, "a relocated operand");
 
         m_constant_propagation.Apply(constant_propagation_result);
 
@@ -1557,6 +1568,9 @@ bool JitArm64::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
         ++js.numFloatingPointInst;
     }
 
+    for (u32 k = 1; k <= js.skipInstructions; k++)
+      if (AotHasRelocatedHalf(m_code_buffer[i + k].address))
+        AotUnhandled(m_code_buffer[i + k].address, "a relocated operand of a merged instruction");
     i += js.skipInstructions;
     js.skipInstructions = 0;
   }
