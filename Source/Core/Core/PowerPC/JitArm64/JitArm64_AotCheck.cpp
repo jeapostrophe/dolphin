@@ -326,29 +326,45 @@ void JitArm64::AotCheck()
     {
       const size_t at =
           std::ranges::mismatch(image.memory, interp.memory).in1 - image.memory.begin();
-      // What the last write to that byte was, and the word it wrote
-      size_t offset = 0, word = 0;
+      // Each byte's last write: where in `memory`, and of what
+      struct Last
+      {
+        size_t offset;
+        const Written* write;
+      };
+      std::unordered_map<const u8*, Last> last;
       const u8* byte = nullptr;
+      size_t offset = 0;
       for (const Written& w : written)
       {
-        if (at < offset + w.size && !byte)
-          byte = w.at + (at - offset);
-        offset += w.size;
-      }
-      const Written* last = nullptr;
-      offset = 0;
-      for (const Written& w : written)
-      {
-        if (byte >= w.at && byte < w.at + w.size)
+        for (u32 i = 0; i < w.size; i++, offset++)
         {
-          last = &w;
-          word = offset;
+          last[w.at + i] = {offset, &w};
+          if (offset == at)
+            byte = w.at + i;
         }
-        offset += w.size;
       }
-      if (last->single && last->size == 4 &&
-          OddFloats(Common::swap32(&image.memory[word]), Common::swap32(&interp.memory[word])))
-        return std::string(ODD_FLOAT);
+      // The float that byte is of: the write itself, or, the MMU having split a store that is not
+      // aligned, any four bytes in a row that singles' writes left
+      const Written& of = *last[byte].write;
+      for (const u8* word = of.size == 4 ? of.at : byte - 3; word <= byte; word++)
+      {
+        u32 ours = 0, theirs = 0;
+        bool single = true;
+        for (u32 i = 0; i < 4; i++)
+        {
+          const auto it = last.find(word + i);
+          single = single && it != last.end() && it->second.write->single;
+          if (!single)
+            break;
+          ours = ours << 8 | image.memory[it->second.offset];
+          theirs = theirs << 8 | interp.memory[it->second.offset];
+        }
+        if (single && OddFloats(ours, theirs))
+          return std::string(ODD_FLOAT);
+        if (of.size == 4)
+          break;
+      }
       const size_t from = at < 4 ? 0 : (at & ~size_t{3}) - 4;
       const auto text = [&](const std::vector<u8>& bytes) {
         return fmt::format("{:02x}", fmt::join(std::span(bytes).subspan(from).first(
