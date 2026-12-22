@@ -233,6 +233,13 @@ HttpRequest::Response HttpRequest::Impl::Fetch(const std::string& url, Method me
                                                std::span<Multiform> multiform)
 {
   m_response_headers.clear();
+#ifdef __LIBRETRO__
+  // The libretro core contacts nobody: a request fails as it does with no network, at once. It is
+  // the one door of every HTTP user in the core, WiiConnect24's scheduler (NetKDRequest.cpp) first
+  // among them; a game's own sockets are refused in WiiSockMan::NewSocket and IP/Top.cpp.
+  INFO_LOG_FMT(COMMON, "Not sent, the core stays off the network: {}", url);
+  return {};
+#endif
   curl_easy_setopt(m_curl.get(), CURLOPT_POST, method == Method::POST);
   curl_easy_setopt(m_curl.get(), CURLOPT_URL, url.c_str());
   if (method == Method::POST && multiform.empty())

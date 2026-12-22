@@ -108,6 +108,17 @@ void NetIPTopDevice::DoState(PointerWrap& p)
   Device::DoState(p);
 }
 
+// The libretro core contacts nobody, a name server included (HttpRequest::Impl::Fetch): no name is
+// found, as with no network
+static hostent* ResolveHost(const char* name)
+{
+#ifdef __LIBRETRO__
+  return nullptr;
+#else
+  return gethostbyname(name);
+#endif
+}
+
 static std::optional<u32> inet_pton(const char* src)
 {
   int saw_digit = 0;
@@ -820,7 +831,7 @@ IPCReply NetIPTopDevice::HandleInetAToNRequest(const IOCtlRequest& request)
   auto& memory = system.GetMemory();
 
   const std::string hostname = memory.GetString(request.buffer_in);
-  hostent* remoteHost = gethostbyname(hostname.c_str());
+  hostent* remoteHost = ResolveHost(hostname.c_str());
 
   if (remoteHost == nullptr || remoteHost->h_addr_list == nullptr ||
       remoteHost->h_addr_list[0] == nullptr)
@@ -940,7 +951,7 @@ IPCReply NetIPTopDevice::HandleGetHostByNameRequest(const IOCtlRequest& request)
   auto& memory = system.GetMemory();
 
   const std::string hostname = memory.GetString(request.buffer_in);
-  hostent* remoteHost = gethostbyname(hostname.c_str());
+  hostent* remoteHost = ResolveHost(hostname.c_str());
 
   INFO_LOG_FMT(IOS_NET,
                "IOCTL_SO_GETHOSTBYNAME "
@@ -1305,7 +1316,11 @@ IPCReply NetIPTopDevice::HandleGetAddressInfoRequest(const IOCtlVRequest& reques
   }
 
   addrinfo* result = nullptr;
+#ifdef __LIBRETRO__
+  int ret = EAI_NONAME;  // as ResolveHost
+#else
   int ret = getaddrinfo(pNodeName, pServiceName, hints_valid ? &hints : nullptr, &result);
+#endif
   if (ret == 0)
   {
     u32 addr = request.io_vectors[0].address;
