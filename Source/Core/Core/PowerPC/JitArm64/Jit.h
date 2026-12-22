@@ -425,6 +425,13 @@ protected:
   // The RAM `em_address` is in and its offset there, or none; whether a module's text is at `base`.
   std::span<const u8> AotLiveRam(u32 em_address, u32* at);
   bool AotModuleIsAt(const JitArm64Aot::Module& m, u32 base);
+  // Slow paths shared (JitArm64_AotDisc.cpp, "The slow paths"): whether this compile shares them;
+  // at a site, the call; in the path, the site's PC stored; the path just emitted at `begin`, kept
+  // once and taken out of the block.
+  bool AotSharesSlowPaths() const;
+  void AotCallSlowPath();
+  void AotSlowPathStoresPC();
+  void AotTakeSlowPath(const u8* begin);
   [[noreturn]] void AotEmitDisc();
   // Space for a table of 8 quantized routines, `which` of AotQuantizedTables(): in the code, or for
   // the AOT form data outside it, so the code holds no address.

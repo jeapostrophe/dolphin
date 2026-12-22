@@ -58,6 +58,7 @@
 
 #include <array>
 #include <cstdio>
+#include <map>
 #include <memory>
 #include <span>
 #include <string>
@@ -305,6 +306,17 @@ struct State
   // to come back to
   bool from_disc = false;
   std::vector<u32> leaves;
+  // its slow paths: each distinct one's code, and the block's calls to them
+  struct SlowCall
+  {
+    u32 at;    // the call's offset in the block
+    u32 path;  // the path's index in slow_paths
+    u32 pc;    // the site's guest address, or its offset in the module
+    bool operator==(const SlowCall&) const = default;
+  };
+  std::vector<std::vector<u8>> slow_paths;
+  std::map<std::vector<u8>, u32> slow_path_of;
+  std::vector<SlowCall> slow_calls;
   // the compile's facts, as it asks them; emit answers from its record's (emit_facts)
   std::vector<u32> facts;
   const std::vector<u32>* emit_facts = nullptr;

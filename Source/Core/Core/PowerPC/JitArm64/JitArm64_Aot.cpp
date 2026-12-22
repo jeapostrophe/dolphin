@@ -14,8 +14,8 @@
 //   ea, feature_flags, nops, nhooks, nfacts, code_off, code_len, ops[2 * nops] (each op's address
 //   and word), hooks[2 * nhooks] (each op address HLE hooks, and its hook index), facts[4 * nfacts]
 //   ("Facts", below),
-// the ops in the order the analyzer left them. (An image made from the disc has other records after
-// the stubs' offset: JitArm64_AotDisc.cpp.) A block's key is
+// the ops in the order the analyzer left them. (An image made from the disc has slow paths among
+// its blocks, and other records after the stubs' offset: JitArm64_AotDisc.cpp.) A block's key is
 // its address, feature flags, ops and hooks: the hooks are the game's symbol state where it was
 // compiled (HLE::GetHookByFunctionAddress), which changes as the game runs, and they change the
 // code. A load refuses an image unless each checked header field is this core's (CheckHeader names

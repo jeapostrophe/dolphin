@@ -69,6 +69,9 @@ void JitArm64::EmitBackpatchRoutine(u32 flags, MemAccessMode mode, ARM64Reg RS, 
   bool in_far_code = false;
   const u8* fast_access_start = GetCodePtr();
   std::optional<FixupBranch> slow_access_fixup;
+  // An emit from the disc: the slow path is code shared by every site that would hold the same
+  const bool share_slow_access = emit_fast_access && emit_slow_access && !emitting_routine &&
+                                 !jo.fastmem && !jo.memcheck && AotSharesSlowPaths();
 
   if (emit_fast_access)
   {
@@ -88,7 +91,11 @@ void JitArm64::EmitBackpatchRoutine(u32 flags, MemAccessMode mode, ARM64Reg RS, 
       if (emit_slow_access)
       {
         FixupBranch pass = CBNZ(memory_base);
+        if (share_slow_access)
+          AotCallSlowPath();
         slow_access_fixup = B();
+        if (share_slow_access)
+          BRK(102);  // the site's PC, which AotEmitDisc writes
         SetJumpTarget(pass);
       }
 
@@ -149,12 +156,17 @@ void JitArm64::EmitBackpatchRoutine(u32 flags, MemAccessMode mode, ARM64Reg RS, 
     }
   }
   const u8* fast_access_end = GetCodePtr();
+  if (share_slow_access)
+  {
+    SetJumpTarget(*slow_access_fixup);
+    gprs_to_push[DecodeReg(ARM64Reg::X30)] = true;  // the way back
+  }
 
   if (emit_slow_access)
   {
     const bool memcheck = jo.memcheck && !emitting_routine;
 
-    if (emit_fast_access)
+    if (emit_fast_access && !share_slow_access)
     {
       in_far_code = true;
       SwitchToFarCode();
@@ -167,7 +179,7 @@ void JitArm64::EmitBackpatchRoutine(u32 flags, MemAccessMode mode, ARM64Reg RS, 
       }
     }
 
-    if (slow_access_fixup)
+    if (slow_access_fixup && !share_slow_access)
       SetJumpTarget(*slow_access_fixup);
 
     const ARM64Reg temp_gpr = ARM64Reg::W1;
@@ -189,11 +201,13 @@ void JitArm64::EmitBackpatchRoutine(u32 flags, MemAccessMode mode, ARM64Reg RS, 
 
     ABI_PushRegisters(gprs_to_push & gprs_to_push_early);
     ABI_PushRegisters(gprs_to_push & ~gprs_to_push_early);
+    if (share_slow_access)
+      AotSlowPathStoresPC();
     m_float_emit.ABI_PushRegisters(fprs_to_push, ARM64Reg::X30);
 
     // In the case of JitAsm routines, the state we want to store here isn't known
     // when compiling the routine, so the caller has to store it themselves.
-    if (!emitting_routine)
+    if (!emitting_routine && !share_slow_access)
       FlushPPCStateBeforeSlowAccess(ARM64Reg::W30, temp_fpr);
 
     if (flags & BackPatchInfo::FLAG_STORE)
@@ -293,6 +307,8 @@ void JitArm64::EmitBackpatchRoutine(u32 flags, MemAccessMode mode, ARM64Reg RS, 
     }
 
     ABI_PopRegisters(gprs_to_push & gprs_to_push_early);
+    if (share_slow_access)
+      AotTakeSlowPath(fast_access_end);
   }
 
   if (in_far_code)

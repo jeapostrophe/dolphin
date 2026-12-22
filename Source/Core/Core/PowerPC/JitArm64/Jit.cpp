@@ -1137,6 +1137,7 @@ void JitArm64::Jit(u32 em_address, bool clear_cache_and_retry_on_failure)
       m_aot->facts.clear();
       m_aot->unhandled_in_unit = 0;
       m_aot->leaves.clear();
+      m_aot->slow_calls.clear();
     }
 
     JitBlock* b = blocks.AllocateBlock(em_address);
