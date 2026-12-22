@@ -392,6 +392,14 @@ void Interpreter::stfdu(Interpreter& interpreter, UGeckoInstruction inst)
   }
 }
 
+static void StoreSingle(PowerPC::MMU& mmu, u32 value, u32 address)
+{
+  // For JitArm64's AOT check: which NaN an op passes on is not compared
+  mmu.SetAotStoringSingles((value & 0x7fffffff) > 0x7f800000);
+  mmu.Write<u32>(value, address);
+  mmu.SetAotStoringSingles(false);
+}
+
 void Interpreter::stfs(Interpreter& interpreter, UGeckoInstruction inst)
 {
   auto& ppc_state = interpreter.m_ppc_state;
@@ -403,7 +411,7 @@ void Interpreter::stfs(Interpreter& interpreter, UGeckoInstruction inst)
     return;
   }
 
-  interpreter.m_mmu.Write<u32>(ConvertToSingle(ppc_state.ps[inst.FS].PS0AsU64()), address);
+  StoreSingle(interpreter.m_mmu, ConvertToSingle(ppc_state.ps[inst.FS].PS0AsU64()), address);
 }
 
 void Interpreter::stfsu(Interpreter& interpreter, UGeckoInstruction inst)
@@ -417,7 +425,7 @@ void Interpreter::stfsu(Interpreter& interpreter, UGeckoInstruction inst)
     return;
   }
 
-  interpreter.m_mmu.Write<u32>(ConvertToSingle(ppc_state.ps[inst.FS].PS0AsU64()), address);
+  StoreSingle(interpreter.m_mmu, ConvertToSingle(ppc_state.ps[inst.FS].PS0AsU64()), address);
   if (!(ppc_state.Exceptions & EXCEPTION_DSI))
   {
     ppc_state.gpr[inst.RA] = address;
@@ -865,7 +873,7 @@ void Interpreter::stfsux(Interpreter& interpreter, UGeckoInstruction inst)
     return;
   }
 
-  interpreter.m_mmu.Write<u32>(ConvertToSingle(ppc_state.ps[inst.FS].PS0AsU64()), address);
+  StoreSingle(interpreter.m_mmu, ConvertToSingle(ppc_state.ps[inst.FS].PS0AsU64()), address);
   if (!(ppc_state.Exceptions & EXCEPTION_DSI))
   {
     ppc_state.gpr[inst.RA] = address;
@@ -883,7 +891,7 @@ void Interpreter::stfsx(Interpreter& interpreter, UGeckoInstruction inst)
     return;
   }
 
-  interpreter.m_mmu.Write<u32>(ConvertToSingle(ppc_state.ps[inst.FS].PS0AsU64()), address);
+  StoreSingle(interpreter.m_mmu, ConvertToSingle(ppc_state.ps[inst.FS].PS0AsU64()), address);
 }
 
 void Interpreter::sthbrx(Interpreter& interpreter, UGeckoInstruction inst)

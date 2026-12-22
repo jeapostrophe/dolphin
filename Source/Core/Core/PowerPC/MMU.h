@@ -245,7 +245,7 @@ public:
     {
       u32 address, data, size;  // address: physical
       bool read = false;        // of a device: `data` is 0
-      bool single = false;      // the interpreter's psq_st of floats
+      bool single = false;      // the interpreter's psq_st of floats, or stfs of a NaN
       u32 before = 0;           // what RAM held there
     };
     std::vector<Write> to_ram, to_devices;
