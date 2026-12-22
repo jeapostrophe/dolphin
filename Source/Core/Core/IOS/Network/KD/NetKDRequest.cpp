@@ -19,6 +19,7 @@
 #include "Common/SettingsHandler.h"
 #include "Common/StringUtil.h"
 
+#include "Common/Network.h"
 #include "Common/Random.h"
 #include "Common/ScopeGuard.h"
 #include "Core/CommonTitles.h"
@@ -173,7 +174,8 @@ NetKDRequestDevice::NetKDRequestDevice(EmulationKernel& ios, const std::string& 
   m_handle_mail = !ios.GetIOSC().IsUsingDefaultId() && !m_send_list.IsDisabled();
   m_scheduler_work_queue.Reset("WiiConnect24 Scheduler Worker");
 
-  m_scheduler_timer_thread = std::thread([this] { SchedulerTimer(); });
+  if (!Common::IsOffline())
+    m_scheduler_timer_thread = std::thread([this] { SchedulerTimer(); });
 }
 
 NetKDRequestDevice::~NetKDRequestDevice()
@@ -184,13 +186,11 @@ NetKDRequestDevice::~NetKDRequestDevice()
 
   {
     std::lock_guard lg(m_scheduler_lock);
-    if (!m_scheduler_timer_thread.joinable())
-      return;
-
     m_shutdown_event.Set();
   }
 
-  m_scheduler_timer_thread.join();
+  if (m_scheduler_timer_thread.joinable())
+    m_scheduler_timer_thread.join();
   m_scheduler_work_queue.Shutdown();
   m_work_queue.Shutdown();
 }

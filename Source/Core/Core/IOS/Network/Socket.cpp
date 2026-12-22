@@ -955,9 +955,8 @@ s32 WiiSockMan::NewSocket(s32 af, s32 type, s32 protocol)
   if (type != 1 && type != 2)  // SOCK_STREAM && SOCK_DGRAM
     return -SO_EPROTOTYPE;
 
-#ifdef __LIBRETRO__
-  return -SO_ENETDOWN;  // the core contacts nobody (HttpRequest::Impl::Fetch)
-#endif
+  if (Common::IsOffline())
+    return -SO_ENETDOWN;
 
   s32 fd = static_cast<s32>(socket(af, type, protocol));
   return AddSocket(fd, false);

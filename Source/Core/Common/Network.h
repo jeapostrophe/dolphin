@@ -22,6 +22,16 @@ struct sockaddr_in;
 
 namespace Common
 {
+// Whether the emulated machine has no network and nothing in the core may open a connection: always
+// in the libretro build (retro-trainer, Jay, Cira C-3619). The one setting, asked wherever a socket
+// is opened or a name looked up for the core or a game: HttpRequest (WiiConnect24, and every other
+// HTTP user), the Wii's sockets and names (WiiSockMan::NewSocket, IP/Top.cpp), the GameCube's
+// network adapters, modem, USB Gecko and linked GBA (EXIDevice_Create, SIDevice_Create), a Triforce
+// board's sockets (AMMediaboard.cpp). A game sees a Wii with no connection set up: no link and no
+// settings (NCD), no address, and WiiConnect24's scheduler never runs.
+bool IsOffline();
+void SetOffline(bool offline);  // for the unit tests
+
 enum class MACConsumer
 {
   BBA,

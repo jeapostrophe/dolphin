@@ -37,6 +37,7 @@
 
 #include <unistd.h>
 
+#include "Common/Network.h"
 #include "Common/UnixUtil.h"
 
 static constexpr auto* closesocket = close;
@@ -359,9 +360,8 @@ static bool SafeCopyFromEmu(Memory::MemoryManager& memory, u8* destination, u32 
 
 static GuestSocket socket_(int af, int type, int protocol)
 {
-#ifdef __LIBRETRO__
-  return INVALID_GUEST_SOCKET;  // the core contacts nobody (HttpRequest::Impl::Fetch)
-#endif
+  if (Common::IsOffline())
+    return INVALID_GUEST_SOCKET;
 
   const auto guest_socket = GetAvailableGuestSocket();
   if (guest_socket == INVALID_GUEST_SOCKET)
@@ -2409,7 +2409,7 @@ void DoState(PointerWrap& p)
 
     for (u32 i = FIRST_VALID_FD; i < std::size(s_sockets); ++i)
     {
-      if (!created_sockets.IsFdSet(GuestSocket(i)))
+      if (!created_sockets.IsFdSet(GuestSocket(i)) || Common::IsOffline())
         continue;
 
       s_sockets[i] = socket(AF_INET, SOCK_STREAM, 0);

@@ -7,6 +7,7 @@
 
 #include "Common/CommonTypes.h"
 #include "Common/Logging/Log.h"
+#include "Common/Network.h"
 #include "Core/HW/Memmap.h"
 #include "Core/IOS/FS/FileSystem.h"
 #include "Core/IOS/IOS.h"
@@ -20,6 +21,12 @@ WiiNetConfig::WiiNetConfig() = default;
 
 void WiiNetConfig::ReadConfig(FS::FileSystem* fs)
 {
+  if (Common::IsOffline())
+  {
+    // No connection set up, whatever the NAND's file says, which is left as it is
+    memset(&m_data, 0, sizeof(m_data));
+    return;
+  }
   {
     const auto file = fs->OpenFile(PID_NCD, PID_NCD, CONFIG_PATH, FS::Mode::Read);
     if (file && file->Read(&m_data, 1))

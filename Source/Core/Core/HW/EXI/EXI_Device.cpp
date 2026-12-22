@@ -22,6 +22,7 @@
 #include "Core/HW/EXI/EXI_DeviceMic.h"
 #else
 #include "Common/MsgHandler.h"
+#include "Common/Network.h"
 #endif
 
 namespace ExpansionInterface
@@ -106,7 +107,24 @@ void IEXIDevice::TransferByte(u8& byte)
 }
 
 // F A C T O R Y
-std::unique_ptr<IEXIDevice> EXIDevice_Create(Core::System& system, const EXIDeviceType device_type,
+static bool OpensConnections(EXIDeviceType type)
+{
+  switch (type)
+  {
+  case EXIDeviceType::Ethernet:
+  case EXIDeviceType::EthernetTapServer:
+  case EXIDeviceType::EthernetXLink:
+  case EXIDeviceType::EthernetBuiltIn:
+  case EXIDeviceType::EthernetIPC:
+  case EXIDeviceType::ModemTapServer:
+  case EXIDeviceType::Gecko:
+    return true;
+  default:
+    return false;
+  }
+}
+
+std::unique_ptr<IEXIDevice> EXIDevice_Create(Core::System& system, EXIDeviceType device_type,
                                              const int channel_num,
                                              const Memcard::HeaderData& memcard_header_data)
 {
@@ -114,6 +132,9 @@ std::unique_ptr<IEXIDevice> EXIDevice_Create(Core::System& system, const EXIDevi
   // XXX This computation isn't necessarily right (it holds for A/B, but not SP1)
   // However, the devices that care about slots currently only go in A/B.
   const Slot slot = static_cast<Slot>(channel_num);
+
+  if (Common::IsOffline() && OpensConnections(device_type))
+    device_type = EXIDeviceType::None;
 
   switch (device_type)
   {

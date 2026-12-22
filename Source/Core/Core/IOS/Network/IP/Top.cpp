@@ -108,15 +108,9 @@ void NetIPTopDevice::DoState(PointerWrap& p)
   Device::DoState(p);
 }
 
-// The libretro core contacts nobody, a name server included (HttpRequest::Impl::Fetch): no name is
-// found, as with no network
 static hostent* ResolveHost(const char* name)
 {
-#ifdef __LIBRETRO__
-  return nullptr;
-#else
-  return gethostbyname(name);
-#endif
+  return Common::IsOffline() ? nullptr : gethostbyname(name);
 }
 
 static std::optional<u32> inet_pton(const char* src)
@@ -487,6 +481,8 @@ static DefaultInterface GetSystemDefaultInterfaceOrFallback()
   static const InterfaceRouting FALLBACK_ROUTING = {.gateway = FALLBACK_GATEWAY};
   static const DefaultInterface FALLBACK_VALUES = {
       FALLBACK_IP, FALLBACK_NETMASK, FALLBACK_BROADCAST, {FALLBACK_ROUTING}};
+  if (Common::IsOffline())
+    return {};
   return GetSystemDefaultInterface().value_or(FALLBACK_VALUES);
 }
 
@@ -1316,11 +1312,9 @@ IPCReply NetIPTopDevice::HandleGetAddressInfoRequest(const IOCtlVRequest& reques
   }
 
   addrinfo* result = nullptr;
-#ifdef __LIBRETRO__
-  int ret = EAI_NONAME;  // as ResolveHost
-#else
-  int ret = getaddrinfo(pNodeName, pServiceName, hints_valid ? &hints : nullptr, &result);
-#endif
+  int ret = Common::IsOffline() ?
+                EAI_NONAME :
+                getaddrinfo(pNodeName, pServiceName, hints_valid ? &hints : nullptr, &result);
   if (ret == 0)
   {
     u32 addr = request.io_vectors[0].address;

@@ -4,6 +4,7 @@
 #include "Common/Network.h"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <string_view>
 #include <vector>
@@ -28,6 +29,21 @@
 
 namespace Common
 {
+#ifdef __LIBRETRO__
+static std::atomic<bool> s_offline = true;
+#else
+static std::atomic<bool> s_offline = false;
+#endif
+
+bool IsOffline()
+{
+  return s_offline;
+}
+
+void SetOffline(bool offline)
+{
+  s_offline = offline;
+}
 
 static constexpr auto GetMaskFromNetworkPrefixLength(u32 network_prefix_length)
 {
