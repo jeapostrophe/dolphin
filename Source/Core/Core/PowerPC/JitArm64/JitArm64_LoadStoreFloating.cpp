@@ -107,7 +107,7 @@ void JitArm64::lfXX(UGeckoInstruction inst)
     {
       if (offset_reg == -1)
       {
-        ADDI2R(addr_reg, gpr.R(a), offset, addr_reg);
+        AddressFromGuest(addr_reg, a, offset, update, addr_reg);
       }
       else
       {
@@ -126,7 +126,7 @@ void JitArm64::lfXX(UGeckoInstruction inst)
       }
       else if (a)
       {
-        ADDI2R(addr_reg, gpr.R(a), offset, addr_reg);
+        AddressFromGuest(addr_reg, a, offset, update, addr_reg);
       }
       else
       {
@@ -311,7 +311,7 @@ void JitArm64::stfXX(UGeckoInstruction inst)
     {
       if (offset_reg == -1)
       {
-        ADDI2R(addr_reg, gpr.R(a), offset, addr_reg);
+        AddressFromGuest(addr_reg, a, offset, update, addr_reg);
       }
       else
       {
@@ -330,7 +330,7 @@ void JitArm64::stfXX(UGeckoInstruction inst)
       }
       else if (a)
       {
-        ADDI2R(addr_reg, gpr.R(a), offset, addr_reg);
+        AddressFromGuest(addr_reg, a, offset, update, addr_reg);
       }
       else
       {

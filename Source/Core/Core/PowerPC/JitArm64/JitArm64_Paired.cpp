@@ -285,6 +285,20 @@ void JitArm64::ps_arith(UGeckoInstruction inst)
     }
 
     // Read the comment in the interpreter function NI_madd_msub to find out what's going on here
+    const bool only_for_a_tie = error_free_transformation && AotDiscForm() && !m_accurate_nans;
+    if (only_for_a_tie)
+    {
+      // Whether either result is a tie, as ps_madd_eft tests first, before the work for the rest of
+      // it
+      m_float_emit.SHL(64, ARM64Reg::Q1, ARM64Reg::Q0, 3);
+      m_float_emit.XTN(32, ARM64Reg::D1, ARM64Reg::Q1);
+      m_float_emit.MOVI(32, ARM64Reg::D2, 0x80, 24);
+      m_float_emit.CMEQ(32, ARM64Reg::D1, ARM64Reg::D1, ARM64Reg::D2);
+      m_float_emit.FMOV(ARM64Reg::X0, ARM64Reg::D1);
+      const FixupBranch tie = CBNZ(ARM64Reg::X0);
+      SwitchToFarCode();
+      SetJumpTarget(tie);
+    }
     if (error_free_transformation)
     {
       // We've calculated s := a + b (with a = VA * rounded_c_reg, b = negate_b ? -VB : VB)
@@ -351,6 +365,12 @@ void JitArm64::ps_arith(UGeckoInstruction inst)
         m_float_emit.FSUB(size, ARM64Reg::Q2, ARM64Reg::Q2, VB);
 
       BL(GetAsmRoutines()->ps_madd_eft);
+    }
+    if (only_for_a_tie)
+    {
+      const FixupBranch done = B();
+      SwitchToNearCode();
+      SetJumpTarget(done);
     }
 
     FixupBranch nan_fixup;

@@ -265,6 +265,17 @@ void JitArm64::fp_arith(UGeckoInstruction inst)
     }
 
     // Read the comment in the interpreter function NI_madd_msub to find out what's going on here
+    const bool only_for_a_tie = error_free_transformation && AotDiscForm() && !m_accurate_nans;
+    if (only_for_a_tie)
+    {
+      // fmadds_eft's first test, before the work for its other two
+      m_float_emit.FMOV(ARM64Reg::X0, ARM64Reg::D0);
+      MOVI2R(ARM64Reg::W1, 0x80000000);
+      CMP(ARM64Reg::W1, ARM64Reg::W0, ArithOption(ARM64Reg::W0, ShiftType::LSL, 3));
+      const FixupBranch tie = B(CC_EQ);
+      SwitchToFarCode();
+      SetJumpTarget(tie);
+    }
     if (error_free_transformation)
     {
       // We've calculated s := a + b (with a = VA * rounded_c_reg, b = negate_b ? -VB : VB)
@@ -297,6 +308,12 @@ void JitArm64::fp_arith(UGeckoInstruction inst)
         m_float_emit.FSUB(ARM64Reg::D2, ARM64Reg::D2, VB);
 
       BL(GetAsmRoutines()->fmadds_eft);
+    }
+    if (only_for_a_tie)
+    {
+      const FixupBranch done = B();
+      SwitchToNearCode();
+      SetJumpTarget(done);
     }
 
     if (nan_early_fixup)

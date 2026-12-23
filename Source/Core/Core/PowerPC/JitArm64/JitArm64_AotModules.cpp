@@ -143,14 +143,14 @@ std::optional<u32> JitArm64::AotUnitOffset(u32 address) const
   return offset;
 }
 
-void JitArm64::AotModuleAddress(ARM64XEmitter& e, ARM64Reg rd, u32 module, u32 offset)
+void JitArm64::AotModuleAddress(ARM64Reg rd, u32 module, u32 offset)
 {
   static_assert(PPCSTATE_OFF(aot_module_base) + 4 * PowerPC::PowerPCState::AOT_MODULES <= 16380,
                 "a module's base must be within an LDR's reach of PPC_REG");
   // Always three instructions, which neither touch the flags nor need another register
-  e.LDR(IndexType::Unsigned, rd, PPC_REG, PPCSTATE_OFF(aot_module_base) + 4 * module);
-  e.ADD(rd, rd, offset >> 12, true);
-  e.ADD(rd, rd, offset & 0xfff);
+  LDR(IndexType::Unsigned, rd, PPC_REG, PPCSTATE_OFF(aot_module_base) + 4 * module);
+  ADD(rd, rd, offset >> 12, true);
+  ADD(rd, rd, offset & 0xfff);
 }
 
 void JitArm64::GuestAddress2R(ARM64Reg rd, u32 address, bool leaves)
@@ -158,7 +158,7 @@ void JitArm64::GuestAddress2R(ARM64Reg rd, u32 address, bool leaves)
   if (leaves)
     AotLeaves(address);
   if (const std::optional<u32> offset = AotUnitOffset(address))
-    AotModuleAddress(*this, rd, static_cast<u32>(m_aot->unit_module), *offset);
+    AotModuleAddress(rd, static_cast<u32>(m_aot->unit_module), *offset);
   else
     MOVI2R(rd, address);
 }
@@ -188,7 +188,7 @@ bool JitArm64::AotLoadHalf(ARM64Reg rd, bool shifted)
   const bool low = r.type == R_PPC_ADDR16_LO;
   if (!low && r.type != R_PPC_ADDR16_HI && r.type != R_PPC_ADDR16_HA)
     return false;
-  AotModuleAddress(*this, rd, module, r.value + (r.type == R_PPC_ADDR16_HA ? 0x8000 : 0));
+  AotModuleAddress(rd, module, r.value + (r.type == R_PPC_ADDR16_HA ? 0x8000 : 0));
   if (low && shifted)
     LSL(rd, rd, 16);
   else if (low)

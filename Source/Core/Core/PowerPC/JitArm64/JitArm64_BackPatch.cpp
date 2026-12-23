@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <optional>
 #include <string>
+#include <utility>
 
 #include "Common/Align.h"
 #include "Common/BitSet.h"
@@ -71,14 +72,30 @@ void JitArm64::EmitBackpatchRoutine(u32 flags, MemAccessMode mode, ARM64Reg RS, 
   std::optional<FixupBranch> slow_access_fixup;
   // An emit from the disc: the slow path is code shared by every site that would hold the same
   const bool share_slow_access = emit_fast_access && emit_slow_access && !emitting_routine &&
-                                 !jo.fastmem && !jo.memcheck && AotShares();
+                                 !jo.fastmem && !jo.memcheck && AotDiscForm();
+
+  const GuestOffset from = std::exchange(m_guest_offset, {});
+  const HostBase* through = nullptr;
+  const HostBase* made = nullptr;
+  if (share_slow_access && from.begin)
+  {
+    through = FindHostBase(from, access_size / 8);
+    if (!through)
+      made = MakeHostBase(from, access_size / 8);
+  }
 
   if (emit_fast_access)
   {
     ARM64Reg memory_base = MEM_REG;
     ARM64Reg memory_offset = addr;
 
-    if (!jo.fastmem)
+    if (through)
+    {
+      // in place of what made the address
+      SetCodePtrUnsafe(const_cast<u8*>(from.begin), GetWritableCodeEnd(), HasWriteFailed());
+      slow_access_fixup = CBZ(through->host);
+    }
+    else if (!jo.fastmem)
     {
       const ARM64Reg temp = emitting_routine ? ARM64Reg::W3 : ARM64Reg::W30;
 
@@ -88,11 +105,13 @@ void JitArm64::EmitBackpatchRoutine(u32 flags, MemAccessMode mode, ARM64Reg RS, 
       LSR(temp, addr, PowerPC::BAT_INDEX_SHIFT);
       LDR(memory_base, MEM_REG, ArithOption(temp, true));
 
-      if (emit_slow_access)
+      if (share_slow_access)
+      {
+        slow_access_fixup = CBZ(memory_base);
+      }
+      else if (emit_slow_access)
       {
         FixupBranch pass = CBNZ(memory_base);
-        if (share_slow_access)
-          AotCallShared();
         slow_access_fixup = B();
         SetJumpTarget(pass);
       }
@@ -107,7 +126,11 @@ void JitArm64::EmitBackpatchRoutine(u32 flags, MemAccessMode mode, ARM64Reg RS, 
       slow_access_fixup = CheckIfSafeAddress(addr, temp1, temp2);
     }
 
-    if ((flags & BackPatchInfo::FLAG_STORE) && (flags & BackPatchInfo::FLAG_FLOAT))
+    if (through)
+    {
+      AccessThroughBase(*through, flags, RS, from.offset);
+    }
+    else if ((flags & BackPatchInfo::FLAG_STORE) && (flags & BackPatchInfo::FLAG_FLOAT))
     {
       ARM64Reg temp = ARM64Reg::D0;
       temp = ByteswapBeforeStore(this, &m_float_emit, temp, EncodeRegToDouble(RS), flags, true);
@@ -153,12 +176,23 @@ void JitArm64::EmitBackpatchRoutine(u32 flags, MemAccessMode mode, ARM64Reg RS, 
       ByteswapAfterLoad(this, &m_float_emit, RS, RS, flags, true, false);
     }
   }
-  const u8* fast_access_end = GetCodePtr();
+  std::optional<FixupBranch> back;
   if (share_slow_access)
   {
+    if (made)
+      EmitHostBase(*made, from.offset);
+    SwitchToFarCode();
     SetJumpTarget(*slow_access_fixup);
+    if (through)
+      ADDI2R(from.addr, from.base, from.offset, from.addr);
+    AotCallShared();
+    if (made)
+      MOVZ(made->host, 0);
+    back = B();
     gprs_to_push[DecodeReg(ARM64Reg::X30)] = true;  // the way back
   }
+  // where a shared slow path is emitted, and taken out again (AotTakeShared)
+  const u8* fast_access_end = GetCodePtr();
 
   if (emit_slow_access)
   {
@@ -307,6 +341,8 @@ void JitArm64::EmitBackpatchRoutine(u32 flags, MemAccessMode mode, ARM64Reg RS, 
     {
       RET(ARM64Reg::X30);
       AotTakeShared(fast_access_end);
+      SwitchToNearCode();
+      SetJumpTarget(*back);
     }
   }
 

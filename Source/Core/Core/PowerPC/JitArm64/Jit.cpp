@@ -307,6 +307,7 @@ void JitArm64::FallBackToInterpreter(UGeckoInstruction inst)
 
   Interpreter::Instruction instr = Interpreter::GetInterpreterOp(inst);
   ABI_CallFunction(instr, &m_system.GetInterpreter(), inst.hex);
+  ForgetHostBases();  // it may have changed what is mapped where
 
   // If the instruction wrote to any registers which were marked as discarded,
   // we must mark them as no longer discarded
@@ -405,13 +406,19 @@ void JitArm64::DoDownCount()
   STR(IndexType::Unsigned, ARM64Reg::W0, PPC_REG, PPCSTATE_OFF(downcount));
 }
 
-void JitArm64::ResetStack()
+void JitArm64::ResetStack(ARM64Reg temp)
 {
-  if (!m_enable_blr_optimization)
+  if (!m_enable_blr_optimization && !AotDiscForm())
     return;
 
-  LDR(IndexType::Unsigned, ARM64Reg::X0, PPC_REG, PPCSTATE_OFF(stored_stack_pointer));
-  ADD(ARM64Reg::SP, ARM64Reg::X0, 0);
+  LDR(IndexType::Unsigned, temp, PPC_REG, PPCSTATE_OFF(stored_stack_pointer));
+  ADD(ARM64Reg::SP, temp, 0);
+  if (AotDiscForm())
+  {
+    // The entry no return matches, as enter_code pushes it: it may have been written over since
+    MOVN(temp, 0);
+    STP(IndexType::Pre, ARM64Reg::ZR, temp, ARM64Reg::SP, -16);
+  }
 }
 
 void JitArm64::IntializeSpeculativeConstants()
@@ -544,24 +551,6 @@ void JitArm64::MSRUpdated(ARM64Reg msr)
   SetJumpTarget(dr_unset);
 }
 
-template <typename Emit>
-void JitArm64::AotShareTail(u32 destination, Emit emit)
-{
-  AotLeaves(destination);
-  const std::optional<u32> offset = AotUnitOffset(destination);
-  AotCallShared(offset.value_or(destination));
-  const u8* const begin = GetCodePtr();
-  LDR(IndexType::Unsigned, DISPATCHER_PC, ARM64Reg::X30, 0);
-  if (offset)
-  {
-    LDR(IndexType::Unsigned, ARM64Reg::W30, PPC_REG,
-        PPCSTATE_OFF(aot_module_base) + 4 * static_cast<u32>(m_aot->unit_module));
-    ADD(DISPATCHER_PC, DISPATCHER_PC, ARM64Reg::W30);
-  }
-  emit();
-  AotTakeShared(begin);
-}
-
 void JitArm64::WriteExit(u32 destination, bool LK, u32 exit_address_after_return,
                          ARM64Reg exit_address_after_return_reg)
 {
@@ -572,6 +561,14 @@ void JitArm64::WriteExit(u32 destination, bool LK, u32 exit_address_after_return
                      js.downcountAmount);
   }
   DoDownCount();
+
+  if (AotDiscForm())
+  {
+    u8* const pushed =
+        LK ? AotPushReturn(exit_address_after_return, exit_address_after_return_reg) : nullptr;
+    AotWriteLinkedExit(destination, pushed, exit_address_after_return);
+    return;
+  }
 
   if (m_aot)
   {
@@ -587,17 +584,9 @@ void JitArm64::WriteExit(u32 destination, bool LK, u32 exit_address_after_return
     }
     FixupBranch out_of_time = B(CC_LE);
     AotSkipWait(destination);
-    AotLoadImport(ARM64Reg::X30,
-                  m_aot->link_table.get() + k / JitArm64Aot::LINKS_GROUP * JitArm64Aot::LINKS_GROUP,
-                  "link_table");
-    LDR(IndexType::Unsigned, ARM64Reg::X30, ARM64Reg::X30, k % JitArm64Aot::LINKS_GROUP * 8);
+    AotLoadLinkSlot(k);
     BR(ARM64Reg::X30);
     SetJumpTarget(out_of_time);
-    if (AotShares())
-    {
-      AotShareTail(destination, [&] { B(do_timing); });
-      return;
-    }
     GuestAddress2R(DISPATCHER_PC, destination);
     B(do_timing);
     return;
@@ -708,6 +697,17 @@ void JitArm64::WriteExit(Arm64Gen::ARM64Reg dest, bool LK, u32 exit_address_afte
   }
   DoDownCount();
 
+  if (LK && AotDiscForm())
+  {
+    // (`dest` has been moved over it, where it was DISPATCHER_PC)
+    if (exit_address_after_return_reg == DISPATCHER_PC)
+      exit_address_after_return_reg = ARM64Reg::INVALID_REG;
+    u8* const pushed = AotPushReturn(exit_address_after_return, exit_address_after_return_reg);
+    BL(dispatcher);
+    AotReturnsHere(pushed, exit_address_after_return);
+    return;
+  }
+
   LK &= m_enable_blr_optimization;
 
   if (!LK)
@@ -773,7 +773,7 @@ void JitArm64::WriteExit(Arm64Gen::ARM64Reg dest, bool LK, u32 exit_address_afte
 
 void JitArm64::FakeLKExit(u32 exit_address_after_return, ARM64Reg exit_address_after_return_reg)
 {
-  if (!m_enable_blr_optimization)
+  if (!m_enable_blr_optimization && !AotDiscForm())
     return;
 
   // We may need to fake the BLR stack on inlined CALL instructions.
@@ -813,6 +813,8 @@ void JitArm64::FakeLKExit(u32 exit_address_after_return, ARM64Reg exit_address_a
     }
 
     auto code_reg = gpr.GetScopedReg();
+    if (AotDiscForm())
+      AotKeepStackShallow(EncodeRegTo64(code_reg));
     constexpr s32 adr_offset = sizeof(u32) * 3;
     host_address_after_return = GetCodePtr() + adr_offset;
     ADR(EncodeRegTo64(code_reg), adr_offset);
@@ -824,6 +826,13 @@ void JitArm64::FakeLKExit(u32 exit_address_after_return, ARM64Reg exit_address_a
   if (exit_address_after_return_reg != ARM64Reg::W30)
   {
     gpr.Unlock(ARM64Reg::W30);
+  }
+
+  if (AotDiscForm())
+  {
+    AotWriteLinkedExit(exit_address_after_return);
+    SetJumpTarget(skip_exit);
+    return;
   }
 
   // Write the regular exit node after the return.
@@ -860,7 +869,7 @@ void JitArm64::FakeLKExit(u32 exit_address_after_return, ARM64Reg exit_address_a
 
 void JitArm64::WriteBLRExit(Arm64Gen::ARM64Reg dest)
 {
-  if (!m_enable_blr_optimization)
+  if (!m_enable_blr_optimization && !AotDiscForm())
   {
     WriteExit(dest);
     return;
@@ -894,6 +903,9 @@ void JitArm64::WriteBLRExit(Arm64Gen::ARM64Reg dest)
 
   RET(ARM64Reg::X2);
 
+  const bool switch_to_far_code = AotDiscForm() && !IsInFarCode();
+  if (switch_to_far_code)
+    SwitchToFarCode();
   SetJumpTarget(no_match);
 
   ResetStack();
@@ -901,11 +913,13 @@ void JitArm64::WriteBLRExit(Arm64Gen::ARM64Reg dest)
   DoDownCount();
 
   B(dispatcher);
+  if (switch_to_far_code)
+    SwitchToNearCode();
 }
 
 void JitArm64::WriteExceptionExit(u32 destination, bool only_external, bool always_exception)
 {
-  if (AotShares())
+  if (AotDiscForm())
   {
     AotShareTail(destination,
                  [&] { WriteExceptionExit(DISPATCHER_PC, only_external, always_exception); });
@@ -1162,17 +1176,10 @@ void JitArm64::Jit(u32 em_address, bool clear_cache_and_retry_on_failure)
     u8* near_start = GetWritableCodePtr();
     u8* far_start = m_far_code.GetWritableCodePtr();
     if (m_aot)
-    {
       m_aot->imports.unit_begin = near_start;
-      m_aot->imports.unresolved_in_unit = 0;
-      m_aot->facts.clear();
-      m_aot->unhandled_in_unit = 0;
-      m_aot->leaves.clear();
-      m_aot->shared_calls.clear();
-    }
 
     JitBlock* b = blocks.AllocateBlock(em_address);
-    if (DoJit(em_address, b, nextPC))
+    if (AotDiscForm() ? DoJitInOneRange(em_address, b, nextPC) : DoJit(em_address, b, nextPC))
     {
       // Code generation succeeded.
 
@@ -1183,7 +1190,7 @@ void JitArm64::Jit(u32 em_address, bool clear_cache_and_retry_on_failure)
         (code_region_index == 0 ? m_free_ranges_near_0 : m_free_ranges_near_1)
             .erase(near_start, near_end);
       }
-      u8* far_end = m_far_code.GetWritableCodePtr();
+      u8* far_end = AotDiscForm() ? far_start : m_far_code.GetWritableCodePtr();
       if (far_start != far_end)
       {
         (code_region_index == 0 ? m_free_ranges_far_0 : m_free_ranges_far_1)
@@ -1316,6 +1323,8 @@ bool JitArm64::IsOptimizableRAMAddress(u32 address, u32 access_size)
 
 bool JitArm64::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
 {
+  if (m_aot)
+    AotStartUnit();
   auto& cpu = m_system.GetCPU();
 
   js.isLastInstruction = false;
@@ -1506,15 +1515,20 @@ bool JitArm64::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
           LDR(IndexType::Unsigned, WA, PPC_REG, PPCSTATE_OFF(msr));
           b1 = TBNZ(WA, 13);  // Test FP enabled bit
 
+          FixupBranch far_addr = B();
+          SwitchToFarCode();
+          SetJumpTarget(far_addr);
+
+          gpr.Flush(FlushMode::MaintainState, WA);
+          fpr.Flush(FlushMode::MaintainState, ARM64Reg::INVALID_REG);
+
           const auto raise = [&](ARM64Reg reg) {
             LDR(IndexType::Unsigned, reg, PPC_REG, PPCSTATE_OFF(Exceptions));
             ORR(reg, reg, LogicalImm(EXCEPTION_FPU_UNAVAILABLE, GPRSize::B32));
             STR(IndexType::Unsigned, reg, PPC_REG, PPCSTATE_OFF(Exceptions));
           };
-          if (AotShares())
+          if (AotDiscForm())
           {
-            gpr.Flush(FlushMode::MaintainState, WA);
-            fpr.Flush(FlushMode::MaintainState, ARM64Reg::INVALID_REG);
             AotShareTail(js.compilerPC, [&] {
               raise(ARM64Reg::W0);
               WriteExceptionExit(DISPATCHER_PC, false, true);
@@ -1522,21 +1536,13 @@ bool JitArm64::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
           }
           else
           {
-            FixupBranch far_addr = B();
-            SwitchToFarCode();
-            SetJumpTarget(far_addr);
-
-            gpr.Flush(FlushMode::MaintainState, WA);
-            fpr.Flush(FlushMode::MaintainState, ARM64Reg::INVALID_REG);
             raise(WA);
           }
         }
 
-        if (!AotShares())
-        {
+        if (!AotDiscForm())
           WriteExceptionExit(js.compilerPC, false, true);
-          SwitchToNearCode();
-        }
+        SwitchToNearCode();
 
         SetJumpTarget(b1);
 
@@ -1588,6 +1594,7 @@ bool JitArm64::DoJit(u32 em_address, JitBlock* b, u32 nextPC)
         }
       }
 
+      EndHostBases();
       js.fpr_is_store_safe = op.fprIsStoreSafeAfterInst;
 
       if (!CanMergeNextInstructions(1) || js.op[1].opinfo->type != ::OpType::Integer)

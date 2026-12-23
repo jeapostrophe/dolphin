@@ -476,7 +476,10 @@ void Arm64GPRCache::GetAllocationOrder()
   };
 
   for (ARM64Reg reg : allocation_order)
-    m_host_registers.push_back(HostReg(reg));
+  {
+    if (!m_jit->HoldsHostBase(reg))
+      m_host_registers.push_back(HostReg(reg));
+  }
 }
 
 BitSet32 Arm64GPRCache::GetCallerSavedUsed() const

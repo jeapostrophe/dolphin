@@ -13,20 +13,13 @@
 #include <vector>
 
 #include "Common/CommonTypes.h"
-#include "Common/Config/Config.h"
-#include "Common/FileUtil.h"
-#include "Core/ConfigManager.h"
-#include "Core/Core.h"
 #include "Core/CoreTiming.h"
-#include "Core/HW/CPU.h"
 #include "Core/HW/Memmap.h"
-#include "Core/PowerPC/CachedInterpreter/CachedInterpreter.h"
-#include "Core/PowerPC/JitArm64/Jit.h"
-#include "Core/PowerPC/JitInterface.h"
+// (before gtest, whose TEST is a function of Dolphin's emitters)
+#include "AotImage.h"
 #include "Core/PowerPC/MMU.h"
 #include "Core/PowerPC/PowerPC.h"
 #include "Core/System.h"
-#include "UICommon/UICommon.h"
 
 #include <gtest/gtest.h>
 
@@ -136,11 +129,6 @@ struct Snapshot
 };
 std::vector<Snapshot> s_snapshots;
 
-void SetState(Core::System& system, CPU::State state)
-{
-  *const_cast<CPU::State*>(system.GetCPU().GetStatePtr()) = state;
-}
-
 void Look(Core::System& system, u64 last, s64)
 {
   const auto& ppc = system.GetPPCState();
@@ -155,51 +143,32 @@ void Look(Core::System& system, u64 last, s64)
   }
   s_snapshots.push_back(std::move(s));
   if (last)
-    SetState(system, CPU::State::Stepping);
+    Machine::SetState(CPU::State::Stepping);
 }
 
-class TestJit : public JitArm64
+class TestJit : public ImageJit
 {
 public:
-  using JitArm64::JitArm64;
-  // The module's blocks at `entries` compiled for COMPILED_AT, and this JIT their image's loader.
-  // Returns the ops found with no base-relative code.
-  u32 MakeImage(const Module& module, const std::vector<u32>& entries)
+  using ImageJit::ImageJit;
+  // The module's blocks at `entries`, compiled for COMPILED_AT, and those of `main`, code at MAIN:
+  // an image, which this JIT then runs. Returns the ops found with no base-relative code.
+  u32 MakeImage(const Module& module, const std::vector<u32>& entries,
+                const std::vector<u32>& main = {})
   {
-    m_aot->modules = {module};
-    m_aot->link_stub_size = MODULE_LINK_STUB_SIZE;
+    SetModules({module});
     std::unordered_map<u32, u32> words;
     for (u32 offset = module.text; module.Holds(offset); offset += 4)
       words[COMPILED_AT + offset] = module.WordAt(offset, COMPILED_AT);
-    m_mmu.SetAotFetchOverride(&words);
-    m_aot->unit_module = 0;
-    m_aot->unit_base = COMPILED_AT;
-    u32 unhandled = 0;
-    for (const u32 entry : entries)
+    std::vector<u32> main_entries;
+    for (u32 i = 0; i < main.size(); i++)
     {
-      Jit(COMPILED_AT + entry, false);
-      unhandled += m_aot->unhandled_in_unit;
-      const JitBlock& b = *m_aot_last_block;
-      const u32 count = static_cast<u32>(m_aot->facts.size() / 4);
-      m_blocks.push_back({entry, ModuleFlags(0, b.feature_flags),
-                          static_cast<u32>(b.normalEntry - GetRegionPtr()),
-                          static_cast<u32>(m_facts.size())});
-      m_facts.push_back(count);
-      m_facts.insert(m_facts.end(), m_aot->facts.begin(), m_aot->facts.end());
+      words[MAIN + 4 * i] = main[i];
+      main_entries.push_back(MAIN + 4 * i);
     }
-    m_aot->disc_blocks = m_blocks;  // the entries come in order
-    m_aot->disc_facts = m_facts;
-    m_aot->unit_module = -1;
-    m_mmu.SetAotFetchOverride(nullptr);
-    const u32 at = module.nwords - ANCHOR_WORDS;
-    m_aot->anchors[Fnv64(module.words + at, 4 * ANCHOR_WORDS)] = {0, module.text + 4 * at};
-    m_aot->image_code = GetRegionPtr();
-    m_aot->image_code_size = total_region_size;
-    blocks.SetImageCode(GetRegionPtr(), GetRegionPtr() + total_region_size);
-    blocks.Clear();
-    blocks.ClearRangesToFree();
-    m_aot->mode = Mode::Interp;
-    AotStartInterpreter();
+    const u32 unhandled = AddBlocks(words, entries, 0, COMPILED_AT);
+    AddBlocks(words, main_entries);
+    StartImage({{MAIN, static_cast<u32>(main.size()), main.data()}});
+    AddAnchor(0, module.text + 4 * (module.nwords - ANCHOR_WORDS));
     return unhandled;
   }
   bool Reads(const std::vector<u32>& records, u32 nblocks)
@@ -212,19 +181,6 @@ public:
   {
     return AotFileWord(address, module, COPIES[1]);
   }
-  void RunInterpreted()
-  {
-    CachedInterpreter ci(m_system);
-    ci.SetJitTiming(this);
-    ci.Init();
-    ci.Run();
-    ci.Shutdown();
-  }
-  const State& Aot() const { return *m_aot; }
-
-private:
-  std::vector<DiscBlock> m_blocks;
-  std::vector<u32> m_facts;
 };
 
 struct Result
@@ -236,30 +192,17 @@ struct Result
 
 // `turns`: which copy each turn of the main loop calls. `poke`: a word of the first copy's text
 // changed, by offset.
+// `main`: that program in place of the turns, and in the image too.
 Result RunProgram(const Code& code, const std::vector<u32>& entries, const std::vector<u32>& turns,
-                  bool image, std::pair<u32, u32> poke = {}, bool reload = false)
+                  bool image, std::pair<u32, u32> poke = {}, bool reload = false,
+                  const std::vector<u32>& main = {})
 {
-  auto& system = Core::System::GetInstance();
-  const std::string profile = File::CreateTempDir();
-  Core::DeclareAsCPUThread();
-  UICommon::SetUserDirectory(profile);
-  Config::Init();
-  SConfig::Init();
+  Machine machine;
+  auto& system = machine.system;
   auto& memory = system.GetMemory();
-  memory.Init();
-  auto& power_pc = system.GetPowerPC();
-  power_pc.Init(PowerPC::CPUCore::Interpreter);
   auto& timing = system.GetCoreTiming();
-  timing.Init();
 
-  JitArm64Aot::Settings settings;
-  settings.mode = Mode::Shape;
-  settings.log = "/dev/null";
-  Configure(settings);
-  auto owned = std::make_unique<TestJit>(system);
-  TestJit& jit = *owned;
-  system.GetJitInterface().SetJit(std::move(owned));
-  jit.Init();
+  auto& jit = machine.MakeJit<TestJit>(ImageJit::Emit());
 
   const Module module = code.Get();
   for (const u32 copy : COPIES)
@@ -290,11 +233,13 @@ Result RunProgram(const Code& code, const std::vector<u32>& entries, const std::
     put(D(ADDI, 7, 0, 3));
     put(0x4e800421);  // bctrl
   }
+  for (const u32 word : main)
+    put(word);
   put(0x48000000);  // b .
 
   Result result;
   if (image)
-    result.unhandled = jit.MakeImage(module, entries);
+    result.unhandled = jit.MakeImage(module, entries, main);
   auto& ppc = system.GetPPCState();
   ppc.pc = ppc.npc = MAIN;
   ppc.msr.FP = 1;
@@ -305,10 +250,10 @@ Result RunProgram(const Code& code, const std::vector<u32>& entries, const std::
   ppc.downcount = 0;
   timing.Advance();
   // often, at odd times, and to well past the end
-  const u32 looks = 40 * static_cast<u32>(turns.size());
+  const u32 looks = 40 * static_cast<u32>(turns.size() + main.size());
   for (u32 i = 1; i <= looks; i++)
     timing.ScheduleEvent(7 * i, look, i == looks);
-  SetState(system, CPU::State::Running);
+  Machine::SetState(CPU::State::Running);
   if (image)
     jit.Run();
   else
@@ -318,16 +263,6 @@ Result RunProgram(const Code& code, const std::vector<u32>& entries, const std::
   result.moves = jit.Aot().stats.module_moves;
   result.interpreted = jit.Aot().stats.interp_blocks;
 
-  SetState(system, CPU::State::PowerDown);
-  system.GetJitInterface().Shutdown();
-  Configure({});
-  timing.Shutdown();
-  power_pc.Shutdown();
-  memory.Shutdown();
-  SConfig::Shutdown();
-  Config::Shutdown();
-  Core::UndeclareAsCPUThread();
-  File::DeleteDirRecursively(profile);
   return result;
 }
 
@@ -365,6 +300,48 @@ TEST(JitArm64AotModule, RunsAtEachBase)
   // the loop really ran, in both copies
   EXPECT_EQ(interpreted.snapshots.back().gpr[14], 18u);
   ExpectSame(image, interpreted);
+}
+
+// A call out of one copy that is not back yet when the other is called, which moves the module: the
+// return is to the first copy, where its call was, not to the place its block now stands for.
+TEST(JitArm64AotModule, ReturnsAcrossAMove)
+{
+  constexpr u32 HELPER = MAIN + 4 * 7;
+  Code code;
+  code.Op(MFLR(5));
+  code.relocs.push_back({code.Here(), REL24, 1, HELPER});
+  code.Op(BL);
+  code.Op(D(ADDIS, 9, 0, 0), HA, DATA);
+  code.Op(D(LWZ, 10, 9, 0), LO, DATA);  // which copy this is
+  code.Op(0x7d8a6214);                  // add r12, r10, r12
+  code.Op(MTLR(5));
+  code.Op(BLR);
+  const u32 leaf = code.Here();
+  code.Op(D(ADDI, 14, 14, 1));
+  code.Op(BLR);
+  for (u32 i = 0; i < ANCHOR_WORDS; i++)
+    code.Op(D(ADDI, 0, 0, 0x100 + i));
+  const auto li = [](std::vector<u32>* out, u32 rd, u32 value) {
+    out->push_back(D(ADDIS, rd, 0, value >> 16));
+    out->push_back(D(ORI, rd, rd, value & 0xffff));
+  };
+  std::vector<u32> main;
+  li(&main, 15, COPIES[0] + TEXT);
+  li(&main, 16, COPIES[1] + leaf);
+  main.push_back(0x7de903a6);                     // mtctr r15
+  main.push_back(0x4e800421);                     // bctrl
+  main.push_back(0x48000000 | (0x3fffffc & -8));  // b, to the mtctr
+  ASSERT_EQ(MAIN + 4 * main.size(), HELPER);
+  for (const u32 word : {MFLR(6), 0x7e0903a6u, 0x4e800421u, MTLR(6), BLR})  // mtctr r16, bctrl
+    main.push_back(word);
+
+  std::vector<u32> entries;
+  for (u32 at = TEXT; at < leaf + 8; at += 4)
+    entries.push_back(at);
+  const Result image = RunProgram(code, entries, {}, true, {}, false, main);
+  EXPECT_EQ(image.unhandled, 0u);
+  EXPECT_GT(image.moves, 4u);
+  ExpectSame(image, RunProgram(code, {}, {}, false, {}, false, main));
 }
 
 // Two copies called by turns: past the bound on moves the other one is interpreted, still right.

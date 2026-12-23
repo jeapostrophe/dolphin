@@ -19,7 +19,7 @@
 // in the modules' relocations and names; every address code builds from two halves; the vectors.
 // Last, the first word of each stretch no block covers yet.
 //
-// The records, after the image's links and their stubs' offset (u32 words, little-endian):
+// The records, after the image's links and the offset of the code's end (u32 words, little-endian):
 //   the fixed code's stretch count, then per stretch: address, word count, words[] (the
 //   executable's, then the low memory code by physical address); the module count, then per module:
 //   text offset, word count, relocation count, words[] as the file holds them, relocs[4 * n]
@@ -31,13 +31,9 @@
 // are the files', the block it forms is the one compiled. A load reads the links, the relocations
 // and the anchors, and searches the rest in place.
 //
-// The shared code. Three things a block holds at many sites, and seldom or never runs, are in the
-// image once for all the sites they are the same for: what a load or store does off plain RAM,
-// which the site calls and which returns; and two ends of a block, which it calls and which do not:
-// out of time at an exit, and an exception raised. After the call to an end the site holds the
-// guest address the block leaves for (in a module, its offset). A call reaches 128 MB, so an island
-// of the pieces follows each ISLAND_EVERY bytes of blocks, and the last blocks, with those the
-// blocks before it call.
+// The form of the blocks, and the code they share: JitArm64_AotForm.cpp. A call to a shared piece
+// reaches 128 MB, so an island of the pieces follows each ISLAND_EVERY bytes of blocks, and the
+// last blocks, with those the blocks before it call.
 //
 // The checks. No image is written unless every address in the code that a block links to and every
 // word of the code is in a block (padding aside), no block runs off the end of its code file, none
@@ -539,7 +535,9 @@ bool IsPadding(u32 word)
 // The emit keeps one anchor in each this many words that have one
 constexpr u32 ANCHOR_STRIDE = 64;
 
-// What a call can reach, less room for the paths of one island
+// How far a B or a BL goes, and how much code is between two islands: less, by room for the pieces
+// of one
+constexpr s64 BRANCH_REACH = 1 << 27;
 constexpr size_t ISLAND_EVERY = 96 << 20;
 
 // Each module's anchors: the first run in each ANCHOR_STRIDE words that no relocation touches and
@@ -581,29 +579,107 @@ std::vector<u32> MakeAnchors(const std::vector<Module>& modules, const std::vect
 }
 }  // namespace
 
-bool JitArm64::AotShares() const
+void DiscCode::PutWord(size_t at, u32 word)
 {
-  return m_aot && m_aot->from_disc;
+  memcpy(&code[at], &word, 4);
 }
 
-void JitArm64::AotCallShared(std::optional<u32> destination)
+void DiscCode::Add(u32 ea, u32 flags, const Compiled& c)
 {
-  m_aot->shared_calls.push_back(
-      {static_cast<u32>(GetCodePtr() - js.curBlock->normalEntry), 0, destination});
-  // written once the piece has its place
-  BRK(102);
-  if (destination)
-    BRK(102);
-}
-
-void JitArm64::AotTakeShared(const u8* begin)
-{
-  std::vector<u8> piece(begin, GetCodePtr());
-  SetCodePtrUnsafe(const_cast<u8*>(begin), GetWritableCodeEnd(), HasWriteFailed());
-  const auto [it, fresh] = m_aot->shared_of.emplace(piece, static_cast<u32>(m_aot->shared.size()));
+  const u32 at = static_cast<u32>(code.size());
+  for (SharedCall call : c.calls)
+  {
+    call.at += at;
+    m_calls.push_back(call);
+  }
+  for (LinkedBranch branch : c.branches)
+  {
+    branch.at += at;
+    m_branches.push_back(branch);
+  }
+  const auto [it, fresh] = m_facts_at.emplace(c.facts, static_cast<u32>(facts.size()));
   if (fresh)
-    m_aot->shared.push_back(std::move(piece));
-  m_aot->shared_calls.back().piece = it->second;
+  {
+    facts.push_back(static_cast<u32>(c.facts.size() / 4));
+    facts.insert(facts.end(), c.facts.begin(), c.facts.end());
+  }
+  const DiscBlock block{ea, flags, at, it->second};
+  // One block a key is what lets a branch be direct
+  if (!m_entry_of.emplace(block.Key(), at).second)
+    EmitFault(fmt::format("two blocks of the key {:x}", block.Key()));
+  blocks.push_back(block);
+  code.insert(code.end(), c.code.begin(), c.code.end());
+  if (code.size() - m_island_at > ISLAND_EVERY)
+    Island();
+}
+
+void DiscCode::Island()
+{
+  std::map<u32, size_t> placed;
+  for (const SharedCall& call : m_calls)
+  {
+    const auto [it, fresh] = placed.emplace(call.piece, code.size());
+    if (fresh)
+    {
+      const std::vector<u8>& piece = m_shared[call.piece];
+      code.insert(code.end(), piece.begin(), piece.end());
+      shared_bytes += piece.size();
+    }
+    const s64 distance = static_cast<s64>(it->second) - call.at;
+    if (distance <= 0 || distance >= BRANCH_REACH)
+      EmitFault("a call out of its shared code's reach");
+    PutWord(call.at, 0x94000000 | static_cast<u32>(distance >> 2));  // BL
+    if (call.destination)
+      PutWord(call.at + 4, *call.destination);
+  }
+  m_calls.clear();
+  m_island_at = code.size();
+}
+
+void DiscCode::Finish()
+{
+  Island();
+  branches = m_branches.size();
+  for (const LinkedBranch& branch : m_branches)
+  {
+    const auto it = m_entry_of.find(branch.key);
+    if (it == m_entry_of.end())
+      continue;
+    const s64 distance = static_cast<s64>(it->second) - branch.at;
+    if (distance >= BRANCH_REACH || distance < -BRANCH_REACH)
+      continue;
+    u32 word;
+    memcpy(&word, &code[branch.at], 4);
+    constexpr u32 BR_X30 = 0xd61f03c0, BLR_X30 = 0xd63f03c0;
+    if (word != BR_X30 && word != BLR_X30)
+      EmitFault(fmt::format("no branch at {:x}", branch.at));
+    PutWord(branch.at, (word == BLR_X30 ? 0x94000000 : 0x14000000) |
+                           (static_cast<u32>(distance >> 2) & 0x3ffffff));  // BL, B
+    direct++;
+  }
+  std::ranges::sort(blocks, {}, &DiscBlock::Key);
+}
+
+bool JitArm64::AotCompileUnit(u32 ea, Compiled* out)
+{
+  m_aot_last_block = nullptr;
+  Jit(ea, false);
+  const JitBlock* const b = m_aot_last_block;
+  if (!b)
+    return false;
+  out->code.assign(b->normalEntry, b->near_end);
+  out->facts = m_aot->facts;
+  out->calls = m_aot->shared_calls;
+  out->branches = m_aot->branches;
+  out->ops.clear();
+  for (u32 i = 0; i < code_block.m_num_instructions; i++)
+  {
+    const u32 address = m_code_buffer[i].address;
+    out->ops.push_back(AotUnitOffset(address).value_or(address));
+    out->ends_in_rfi = m_code_buffer[i].inst.hex == RFI;
+  }
+  EraseSingleBlock(*b);
+  return true;
 }
 
 void JitArm64::AotEmitDisc()
@@ -616,32 +692,13 @@ void JitArm64::AotEmitDisc()
     fprintf(stderr, "JitArm64 AOT emit: no image from %s: %s\n", cfg.disc.c_str(), why.c_str());
     std::exit(2);
   }
-  m_aot->from_disc = true;
   for (const ModuleFile& m : game.modules)
     m_aot->modules.push_back(m.Get());
-  if (!game.modules.empty())
-    m_aot->link_stub_size = MODULE_LINK_STUB_SIZE;
 
-  std::vector<u8> code(m_aot->routines_begin, m_aot->routines_begin + m_aot->routines_size);
-  std::vector<DiscBlock> table;
-  std::vector<u32> facts;
-  std::map<std::vector<u32>, u32> facts_at;  // equal lists are held once
-  std::unordered_set<u64> compiled;          // the keys of the blocks
-  u32 nblocks = 0, failed = 0, unresolved = 0, unhandled = 0, differs = 0, holes = 0;
-  struct Compiled
-  {
-    std::vector<u8> code;
-    std::vector<u32> ops, facts;  // each op's address, its offset inside the module being compiled
-    bool ends_in_rfi = false;
-    std::vector<State::SharedCall> calls;
-    bool operator==(const Compiled&) const = default;
-  };
-  // One block, its space freed; an op inside the module being compiled is named by its offset
+  DiscCode image({m_aot->routines_begin, m_aot->routines_size}, m_aot->shared);
+  u32 failed = 0, unresolved = 0, unhandled = 0, differs = 0, holes = 0;
   const auto compile = [&](u32 ea, Compiled* out) {
-    m_aot_last_block = nullptr;
-    Jit(ea, false);
-    const JitBlock* const b = m_aot_last_block;
-    if (!b)
+    if (!AotCompileUnit(ea, out))
     {
       fprintf(stderr, "JitArm64 AOT emit: %08x did not compile\n", ea);
       failed++;
@@ -649,62 +706,7 @@ void JitArm64::AotEmitDisc()
     }
     unresolved += m_aot->imports.unresolved_in_unit != 0;
     unhandled += m_aot->unhandled_in_unit != 0;
-    out->code.assign(b->normalEntry, b->near_end);
-    out->facts = m_aot->facts;
-    out->calls = m_aot->shared_calls;
-    out->ops.clear();
-    for (u32 i = 0; i < code_block.m_num_instructions; i++)
-    {
-      const u32 address = m_code_buffer[i].address;
-      const std::optional<u32> offset = AotUnitOffset(address);
-      out->ops.push_back(offset.value_or(address));
-      out->ends_in_rfi = m_code_buffer[i].inst.hex == RFI;
-    }
-    EraseSingleBlock(*b);
     return true;
-  };
-  // The calls to shared code of the blocks since the last island, and the island
-  std::vector<State::SharedCall> calls;
-  size_t island_at = 0, shared_bytes = 0;
-  const auto put_word = [&code](size_t at, u32 word) { memcpy(&code[at], &word, 4); };
-  const auto island = [&] {
-    std::map<u32, size_t> placed;
-    for (const State::SharedCall& call : calls)
-    {
-      const auto [it, fresh] = placed.emplace(call.piece, code.size());
-      if (fresh)
-      {
-        const std::vector<u8>& piece = m_aot->shared[call.piece];
-        code.insert(code.end(), piece.begin(), piece.end());
-        shared_bytes += piece.size();
-      }
-      const s64 distance = static_cast<s64>(it->second) - call.at;
-      ASSERT(distance > 0 && distance < 1 << 27);
-      put_word(call.at, 0x94000000 | static_cast<u32>(distance >> 2));  // BL
-      if (call.destination)
-        put_word(call.at + 4, *call.destination);
-    }
-    calls.clear();
-    island_at = code.size();
-  };
-  const auto add = [&](u32 ea, u32 flags, const Compiled& c) {
-    for (State::SharedCall call : c.calls)
-    {
-      call.at += static_cast<u32>(code.size());
-      calls.push_back(call);
-    }
-    const auto [it, fresh] = facts_at.emplace(c.facts, static_cast<u32>(facts.size()));
-    if (fresh)
-    {
-      facts.push_back(static_cast<u32>(c.facts.size() / 4));
-      facts.insert(facts.end(), c.facts.begin(), c.facts.end());
-    }
-    table.push_back({ea, flags, static_cast<u32>(code.size()), it->second});
-    code.insert(code.end(), c.code.begin(), c.code.end());
-    if (code.size() - island_at > ISLAND_EVERY)
-      island();
-    compiled.insert(AotKey(ea, flags));
-    nblocks++;
   };
 
   // Compiles from `roots` until no block leads to another of `text` (as `block_at` compiles them,
@@ -803,8 +805,8 @@ void JitArm64::AotEmitDisc()
       failed++;
       continue;
     }
-    const u32 blocks_before = nblocks, differs_before = differs;
-    const size_t code_before = code.size();
+    const u32 differs_before = differs;
+    const size_t blocks_before = image.blocks.size(), code_before = image.code.size();
     std::vector<u32> linked;
     for (u32 offset = m.text; m.Holds(offset); offset += 4)
     {
@@ -842,12 +844,13 @@ void JitArm64::AotEmitDisc()
         fprintf(stderr,
                 "JitArm64 AOT emit: module %u, offset %x: not the same for two bases (%s, +%zx)\n",
                 n, offset,
-                block.code != other.code   ? "code" :
-                block.calls != other.calls ? "shared code" :
-                                             "ops or facts",
+                block.code != other.code         ? "code" :
+                block.calls != other.calls       ? "shared code" :
+                block.branches != other.branches ? "links" :
+                                                   "ops or facts",
                 at);
       }
-      add(offset, ModuleFlags(n, VIRTUAL), block);
+      image.Add(offset, ModuleFlags(n, VIRTUAL), block);
       return &block;
     };
     const auto [gaps, padding] =
@@ -858,10 +861,10 @@ void JitArm64::AotEmitDisc()
         words[b].erase(bases[b] + offset);
     fprintf(
         stderr,
-        "JitArm64 AOT emit: module %u, %s: %u blocks, %zu bytes of code, %u from a gap, %u words "
+        "JitArm64 AOT emit: module %u, %s: %zu blocks, %zu bytes of code, %u from a gap, %u words "
         "of padding in none; %u not the same for two bases\n",
-        n, game.modules[n].name.c_str(), nblocks - blocks_before, code.size() - code_before, gaps,
-        padding, differs - differs_before);
+        n, game.modules[n].name.c_str(), image.blocks.size() - blocks_before,
+        image.code.size() - code_before, gaps, padding, differs - differs_before);
   }
 
   // The executable; then, with translation off, the vectors and whatever of it returns by an rfi
@@ -878,20 +881,21 @@ void JitArm64::AotEmitDisc()
       next->insert(next->end(), m_aot->leaves.begin(), m_aot->leaves.end());
       if (!low && block.ends_in_rfi)
         low_roots.push_back(at & PHYSICAL);
-      add(at, flags, block);
+      image.Add(at, flags, block);
       return &block;
     };
-    const u32 blocks_before = nblocks;
+    const size_t blocks_before = image.blocks.size();
     if (!low)
     {
       std::vector<Text> text;
       for (const Segment& s : game.text)
         text.push_back({s.address, s.words});
       const auto [gaps, padding] = close(text, roots, block_at);
-      fprintf(stderr,
-              "JitArm64 AOT emit: the executable: %u blocks, %u from a gap, %u words of padding in "
-              "none\n",
-              nblocks - blocks_before, gaps, padding);
+      fprintf(
+          stderr,
+          "JitArm64 AOT emit: the executable: %zu blocks, %u from a gap, %u words of padding in "
+          "none\n",
+          image.blocks.size() - blocks_before, gaps, padding);
       continue;
     }
     // no gaps to fill here: the executable's words are covered above
@@ -905,20 +909,20 @@ void JitArm64::AotEmitDisc()
       if (low_words.contains(at) && seen.insert(at).second)
         block_at(at, &low_roots);
     }
-    fprintf(stderr, "JitArm64 AOT emit: with translation off: %u blocks\n",
-            nblocks - blocks_before);
+    fprintf(stderr, "JitArm64 AOT emit: with translation off: %zu blocks\n",
+            image.blocks.size() - blocks_before);
   }
   m_mmu.SetAotFetchOverride(nullptr);
   HLE::SetAotHookOverride(nullptr);
   m_ppc_state.feature_flags = static_cast<CPUEmuFeatureFlags>(saved_ff);
 
-  island();
+  image.Finish();
 
   // Closed: every link's target is a block, but for what is no code of the game's
   u32 nowhere = 0;
   for (const u64 key : m_aot->link_keys)
   {
-    if (compiled.contains(key))
+    if (image.Has(key))
       continue;
     const u32 at = static_cast<u32>(key), flags = static_cast<u32>(key >> 32);
     const s32 module = ModuleOf(flags);
@@ -956,27 +960,36 @@ void JitArm64::AotEmitDisc()
     put({reinterpret_cast<const u32*>(m.relocs), 4 * static_cast<size_t>(m.nrelocs)});
   }
   put(MakeAnchors(m_aot->modules, game.text));
-  records.push_back(static_cast<u32>(facts.size()));
-  put(facts);
-  std::ranges::sort(table, {}, &DiscBlock::Key);
-  put({reinterpret_cast<const u32*>(table.data()), 4 * table.size()});
-  const bool full = m_aot->link_keys.size() == LINKS_MAX;
-  const std::vector<u8> meta = AotImageMeta(&code, DISC_IMAGE_VERSION, nblocks, records);
-  const bool bad = failed || unresolved || unhandled || differs || holes || full;
+  records.push_back(static_cast<u32>(image.facts.size()));
+  put(image.facts);
+  put({reinterpret_cast<const u32*>(image.blocks.data()), 4 * image.blocks.size()});
+  if (m_aot->links_short)
+  {
+    fprintf(stderr,
+            "JitArm64 AOT emit: no image: the game's blocks leave for more places than the link "
+            "table's %u slots (LINKS_GROUPS)\n",
+            LINKS_MAX);
+  }
+  const std::vector<u8> meta =
+      AotImageMeta(&image.code, DISC_IMAGE_VERSION, static_cast<u32>(image.blocks.size()), records);
+  const bool bad = failed || unresolved || unhandled || differs || holes || m_aot->links_short;
   fprintf(
       stderr,
-      "JitArm64 AOT emit: from the disc: %u blocks, %zu bytes of code, %zu links%s (%u to no code "
+      "JitArm64 AOT emit: from the disc: %zu blocks, %zu bytes of code, %zu links (%u to no code "
       "of "
       "the game's); %u holes, %u failed, %u with a host address, %u with "
       "no base-relative code, %u "
       "not the same for two bases; %.1f s\n",
-      nblocks, code.size(), m_aot->link_keys.size(), full ? " (the table is full)" : "", nowhere,
-      holes, failed, unresolved, unhandled, differs,
+      image.blocks.size(), image.code.size(), m_aot->link_keys.size(), nowhere, holes, failed,
+      unresolved, unhandled, differs,
       std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
-  fprintf(stderr, "JitArm64 AOT emit: %zu distinct pieces of shared code, %zu bytes in the image\n",
-          m_aot->shared.size(), shared_bytes);
+  fprintf(
+      stderr,
+      "JitArm64 AOT emit: %zu distinct pieces of shared code, %zu bytes in the image; %zu of %zu "
+      "branches to a block go straight there\n",
+      m_aot->shared.size(), image.shared_bytes, image.direct, image.branches);
   if (!bad)
-    AotWriteImage(code, meta);
+    AotWriteImage(image.code, meta);
   fflush(stderr);
   std::_Exit(bad ? 3 : 0);
 }
@@ -1054,8 +1067,6 @@ bool JitArm64::AotReadDiscRecords(const u32* w, const u32* end, u32 nblocks, std
     *why = "a block or a link names a module it lacks";
     return false;
   }
-  if (count)
-    aot.link_stub_size = MODULE_LINK_STUB_SIZE;
   return true;
 }
 

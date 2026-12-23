@@ -6,7 +6,8 @@
 // An image is <prefix>.code and <prefix>.meta, linked into one dylib by retro-trainer's
 // `cores/cores.sh aot link` (the code in __TEXT,__text between rt_aot_code and rt_aot_code_end,
 // the meta in __TEXT,__const between rt_aot_meta and rt_aot_meta_end). The code is the shared
-// routines (GenerateAsm's, AOT-shaped), from offset 0, then the blocks, then the links' stubs.
+// routines (GenerateAsm's, AOT-shaped), from offset 0, then the blocks, then the links' stubs (none
+// in an image made from the disc).
 // The meta, little-endian, is ImageHeader, then u32 words: the routines' size, R_COUNT, the routine
 // entry offsets (JitArm64::AotRoutines's order, then the quantized tables'), the link count, each
 // link's ea and feature_flags (its slot is its index; "Links", below) and the offset of the links'
@@ -651,7 +652,8 @@ void JitArm64::AotBindRoutines(const u8* code, const u32* entries)
 // was compiled holds the stub until that block is compiled again. The stub sets DISPATCHER_PC to
 // the address and enters dispatcher_no_timing_check, whose lookup finds, installs or interprets
 // the block. The exit checks the time first, as a linked exit does, and sets DISPATCHER_PC only
-// on its way to do_timing: the dispatcher's code is never between two linked blocks.
+// on its way to do_timing: the dispatcher's code is never between two linked blocks. (An image made
+// from the disc has no stubs, and links its exits otherwise: JitArm64_AotForm.cpp, "The exits".)
 bool JitArm64::AotAddLink(u64 key)
 {
   const u32 k = static_cast<u32>(m_aot->link_keys.size());
@@ -661,32 +663,22 @@ bool JitArm64::AotAddLink(u64 key)
   return true;
 }
 
+// What slot k holds while its block is not there
 const u8* JitArm64::AotLinkStub(u32 k) const
 {
-  return m_aot->link_stubs + m_aot->link_stub_size * k;
+  return m_aot->from_disc ? nullptr : m_aot->link_stubs + LINK_STUB_SIZE * k;
 }
 
 void JitArm64::AotEmitLinkStub(u8* at, u32 k)
 {
   const u32 destination = static_cast<u32>(m_aot->link_keys[k]);
-  const s32 module = ModuleOf(static_cast<u32>(m_aot->link_keys[k] >> 32));
-  const u8* end = at + m_aot->link_stub_size;
-  ARM64XEmitter e(at, at + m_aot->link_stub_size);
+  ARM64XEmitter e(at, at + LINK_STUB_SIZE);
   e.SetAotResolver(&m_aot->imports);
-  if (module >= 0)
-  {
-    AotModuleAddress(e, DISPATCHER_PC, static_cast<u32>(module), destination);
-  }
-  else
-  {
-    e.MOVZ(DISPATCHER_PC, destination & 0xffff);
-    e.MOVK(DISPATCHER_PC, destination >> 16, ShiftAmount::Shift16);
-  }
+  e.MOVZ(DISPATCHER_PC, destination & 0xffff);
+  e.MOVK(DISPATCHER_PC, destination >> 16, ShiftAmount::Shift16);
   e.AotLoadImport(ARM64Reg::X30, dispatcher_no_timing_check, "link stub");
   e.BR(ARM64Reg::X30);
-  while (e.GetCodePtr() < end)
-    e.BRK(101);
-  ASSERT(e.GetCodePtr() == end && !e.HasWriteFailed());
+  ASSERT(e.GetCodePtr() == at + LINK_STUB_SIZE && !e.HasWriteFailed());
 }
 
 u32 JitArm64::AotLinkSlot(u32 destination)
@@ -697,7 +689,10 @@ u32 JitArm64::AotLinkSlot(u32 destination)
   // The table is full (the shape run's exits from here on went to the dispatcher, and its log
   // names no more links), or, in emit, a link the log does not name (the emit refuses the image)
   if (m_aot->link_keys.size() == LINKS_MAX)
+  {
+    m_aot->links_short = true;
     return UINT32_MAX;
+  }
   if (m_aot->from_disc)
   {
     AotAddLink(key);
@@ -720,6 +715,14 @@ u32 JitArm64::AotLinkSlot(u32 destination)
   if (m_aot->log)
     fprintf(m_aot->log, "L %u %08x %x\n", k, destination, m_ppc_state.feature_flags);
   return k;
+}
+
+// X30 = what slot k holds
+void JitArm64::AotLoadLinkSlot(u32 k)
+{
+  AotLoadImport(ARM64Reg::X30, m_aot->link_table.get() + k / LINKS_GROUP * LINKS_GROUP,
+                "link_table");
+  LDR(IndexType::Unsigned, ARM64Reg::X30, ARM64Reg::X30, k % LINKS_GROUP * 8);
 }
 
 void JitArm64::AotLink(const JitBlock& block)
@@ -765,13 +768,14 @@ void JitArm64::AotUnlink(const JitBlock& block)
 // block's words has none.
 //
 // Called with the guest registers flushed, the downcount (positive) in W0 and the guest code left:
-// any register but the JIT's own is free.
-void JitArm64::AotSkipWait(u32 destination)
+// any register but the JIT's own is free, and the flags. W0 is the downcount still. False where there
+// is no skip.
+bool JitArm64::AotSkipWait(u32 destination)
 {
   if (js.op->branchTo != destination || jo.memcheck || m_accurate_cpu_cache_enabled ||
       m_enable_debugging || (m_ppc_state.feature_flags & FEATURE_FLAG_PERFMON) != 0)
   {
-    return;
+    return false;
   }
 
   struct Compare
@@ -808,7 +812,7 @@ void JitArm64::AotSkipWait(u32 destination)
     const auto op = std::find_if(m_code_buffer.begin(), end,
                                  [pc](const PPCAnalyst::CodeOp& o) { return o.address == pc; });
     if (n == MAX_OPS || op == end || HLE::GetHookByFunctionAddress(m_ppc_symbol_db, pc))
-      return;
+      return false;
     if (pc == js.blockStart)
     {
       in_this_block = true;
@@ -829,7 +833,7 @@ void JitArm64::AotSkipWait(u32 destination)
     case 42:  // lha
       // (nor one at an offset that moves with a module: its immediate is no constant)
       if (inst.RA == 0 || values == MAX_VALUES || AotHasRelocatedHalf(op->address))
-        return;
+        return false;
       bases[inst.RA] = true;
       written[inst.RD] = true;
       gpr_value[inst.RD] = values;
@@ -838,7 +842,7 @@ void JitArm64::AotSkipWait(u32 destination)
     case 10:  // cmpli
     case 11:  // cmpi
       if (inst.L || gpr_value[inst.RA] < 0)
-        return;
+        return false;
       compares[inst.CRFD] = {gpr_value[inst.RA], inst.OPCD == 11,
                              inst.OPCD == 11 ? static_cast<u32>(s32{inst.SIMM_16}) : inst.UIMM};
       break;
@@ -848,7 +852,7 @@ void JitArm64::AotSkipWait(u32 destination)
       if ((inst.BO & BO_DONT_DECREMENT_FLAG) == 0 || (inst.BO & BO_DONT_CHECK_CONDITION) != 0 ||
           inst.LK || (inst.BI & 3) == 3 || compare.value < 0)
       {
-        return;
+        return false;
       }
       const bool taken = last || (!in_this_block && op->branchTo == js.blockStart);
       steps.push_back({.inst = inst, .compare = compare, .taken = taken});
@@ -858,18 +862,18 @@ void JitArm64::AotSkipWait(u32 destination)
     }
     case 18:  // b
       if (inst.LK || !in_this_block)
-        return;
+        return false;
       pc = op->branchTo;
       break;
     default:
       if (inst.hex != 0x60000000)  // nop
-        return;
+        return false;
     }
     if (last)
       break;
   }
   if (values == 0 || (bases & written))
-    return;
+    return false;
 
   // One more turn on memory as it is, into W2 and up; W0 stays the downcount
   std::vector<FixupBranch> turn;
@@ -927,6 +931,7 @@ void JitArm64::AotSkipWait(u32 destination)
     fprintf(stderr, "JitArm64 AOT emit: %08x: the wait left at %08x (%08x) for %08x is skipped\n",
             js.blockStart, js.op->address, js.op->inst.hex, destination);
   }
+  return true;
 }
 
 // Facts. What a block compiles to depends, besides its words and hooks, on a few answers about the
@@ -1053,6 +1058,7 @@ void JitArm64::AotInit()
   const Settings& cfg = GetSettings();
   m_aot = std::make_unique<State>();
   m_aot->mode = cfg.mode == Mode::Check ? Mode::Interp : cfg.mode;  // a check runs an interp
+  m_aot->from_disc = cfg.mode == Mode::Emit && cfg.log.empty() && cfg.from.empty();
 
   // No fastmem arena (InitFastmemArena is not called), so no fastmem (JitBase::RefreshConfig)
   jo.fastmem_arena = false;
@@ -1215,7 +1221,7 @@ bool JitArm64::AotOpenImage(const std::string& path, std::string* why)
   ImageHeader got, want;
   memcpy(&got, meta, sizeof(got));
   u8 want_bytes[sizeof(ImageHeader)];
-  const bool from_disc = got.version == DISC_IMAGE_VERSION;
+  const bool from_disc = got.version != IMAGE_VERSION;  // or of neither, and refused as that
   if (!AotHeader(want_bytes, from_disc ? DISC_IMAGE_VERSION : IMAGE_VERSION, got.nblocks,
                  static_cast<u32>(code_end - code), nullptr))
     return refuse("core_uuid: this core build has no LC_UUID to check the image's against");
@@ -1265,6 +1271,7 @@ bool JitArm64::AotOpenImage(const std::string& path, std::string* why)
     return refuse("links: the meta ends before their stubs' offset");
   const u32 stubs_off = *w++;
   m_aot->image_blocks.clear();
+  m_aot->from_disc = from_disc;
   if (std::string bad; from_disc && !AotReadDiscRecords(w, end, got.nblocks, &bad))
     return refuse("records: " + bad);
   for (u32 i = 0; i < got.nblocks && !from_disc; i++)
@@ -1280,9 +1287,8 @@ bool JitArm64::AotOpenImage(const std::string& path, std::string* why)
     m_aot->image_blocks.emplace(AotKey(b.ea, b.feature_flags), b);
     w = b.facts + 4 * b.nfacts;
   }
-  if (stubs_off < routines_size ||
-      static_cast<u64>(stubs_off) + static_cast<u64>(m_aot->link_stub_size) * nlinks >
-          got.code_size)
+  if (!from_disc && (stubs_off < routines_size ||
+                     static_cast<u64>(stubs_off) + u64{LINK_STUB_SIZE} * nlinks > got.code_size))
     return refuse("links: their stubs are not inside the code");
   m_aot->link_stubs = code + stubs_off;
   m_aot->image_handle = handle;
@@ -1557,7 +1563,7 @@ void JitArm64::AotEmit()
   }
   fprintf(stderr, "JitArm64 AOT emit: self-test passed (the Cached Interpreter's blocks are in "
                   "the block bitset, and invalidated with it)\n");
-  if (cfg.log.empty() && cfg.from.empty())
+  if (m_aot->from_disc)
     AotEmitDisc();
   const bool from_image = !cfg.from.empty();
   // an image grown by a log: both sources of records
@@ -1951,9 +1957,12 @@ std::vector<u8> JitArm64::AotImageMeta(std::vector<u8>* code, u32 version, u32 n
   remove((cfg.image + ".code").c_str());
   remove((cfg.image + ".meta").c_str());
   const u32 stubs_off = static_cast<u32>(code->size());
-  code->resize(code->size() + static_cast<size_t>(m_aot->link_stub_size) * m_aot->link_keys.size());
-  for (u32 k = 0; k < m_aot->link_keys.size(); k++)
-    AotEmitLinkStub(code->data() + stubs_off + m_aot->link_stub_size * k, k);
+  if (version != DISC_IMAGE_VERSION)
+  {
+    code->resize(code->size() + size_t{LINK_STUB_SIZE} * m_aot->link_keys.size());
+    for (u32 k = 0; k < m_aot->link_keys.size(); k++)
+      AotEmitLinkStub(code->data() + stubs_off + LINK_STUB_SIZE * k, k);
+  }
 
   std::vector<u8> meta(sizeof(ImageHeader));
   u8 core_uuid[16];

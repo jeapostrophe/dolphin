@@ -10,8 +10,8 @@
 // tooling names one in DOLPHIN_AOT, with DOLPHIN_AOT_IMAGE, DOLPHIN_AOT_LOG, DOLPHIN_AOT_CORE_UUID
 // and DOLPHIN_AOT_CORRUPT (Settings, below); without DOLPHIN_AOT, the frontend's private core
 // option rt_aot_image names an image, run in interp, and what the core did with it goes back to
-// the frontend (TakeReport). Any mode runs JitArm64 on the software vertex loader (the vertex
-// loader JIT is the other writer of code), with FPRF on, and maps no fastmem arena.
+// the frontend (TakeReport). Any mode runs JitArm64 with vertices loaded by VertexLoaderColumns
+// (the vertex loader JIT is the other writer of code), with FPRF on, and maps no fastmem arena.
 // - shape: the JIT, emitting AOT-shaped code (below) from its usual MAP_JIT cache, logging each
 //   block it compiles: its key, the guest words its compile read, its facts, its code's length
 //   and hash, and each link slot as it is assigned; with DOLPHIN_AOT_FROM, seeded with that
@@ -54,7 +54,8 @@
 // optimization, fastmem, speculative constants, or gather pipe or MMIO specializations
 // (MMU::SetAotForm); a loop of two blocks that only waits has its whole turns skipped ("Waits"). A
 // block's code is a function of its words, its feature flags, the HLE hooks at its ops and its
-// facts ("Facts") alone (sections of JitArm64_Aot.cpp).
+// facts ("Facts") alone (sections of JitArm64_Aot.cpp). The blocks of an image from the disc have a
+// form of their own beyond that, far code and predicted returns among it: JitArm64_AotForm.cpp, "The form".
 
 #pragma once
 
@@ -128,9 +129,11 @@ struct Counts
 bool LiveCounts(Counts* counts);
 
 // The two formats of an image's records: made from runs (JitArm64_Aot.cpp's header comment), and
-// from the disc (JitArm64_AotDisc.cpp, "The records")
+// from the disc (JitArm64_AotDisc.cpp, "The records"). The version stands for the form of the code
+// too: a core refuses an image whose exits, returns or shared code are not as its own compiler
+// makes them, so a change to those takes a new one.
 constexpr u32 IMAGE_VERSION = 3;
-constexpr u32 DISC_IMAGE_VERSION = 4;
+constexpr u32 DISC_IMAGE_VERSION = 5;
 
 // The routine entry points an image carries, in order (offsets from the image's code start): the
 // named routines (JitArm64::AotRoutines), then the quantized loads and stores, 4 tables of 8
@@ -144,11 +147,8 @@ constexpr u32 LINKS_GROUP = 4096;
 constexpr u32 LINKS_GROUPS = 64;
 constexpr u32 LINKS_MAX = LINKS_GROUP * LINKS_GROUPS;
 // Each link's stub, its slot's value while its block is not there: DISPATCHER_PC = the link's
-// address, then the dispatcher's lookup (4 instructions).
+// address, then the dispatcher's lookup (4 instructions). (An image from the disc has none.)
 constexpr u32 LINK_STUB_SIZE = 16;
-// In an image with modules (JitArm64_AotModules.cpp): a module's link builds its address from the
-// module's base (5 instructions), and every stub has that size.
-constexpr u32 MODULE_LINK_STUB_SIZE = 20;
 
 // A block's, or a link's, key: its address and the feature flags it runs under. A module's
 // (JitArm64_AotModules.cpp): its offset in the module, and ModuleFlags for the flags.
@@ -166,6 +166,9 @@ constexpr s32 ModuleOf(u32 flags)
 {
   return static_cast<s32>(flags >> 8) - 1;
 }
+
+// The most an image's return stack holds, in bytes, 16 an entry (JitArm64_AotForm.cpp, "The returns"): 1,024 calls deep.
+constexpr u32 RETURN_STACK_SIZE = 16384;
 
 // ELF's PowerPC relocation types (the RSO's too)
 enum : u32
@@ -269,6 +272,72 @@ struct FixedCode
   bool Holds(u32 at) const { return at >= address && at - address < 4 * nwords; }
 };
 
+// A block's call to a piece of shared code
+struct SharedCall
+{
+  u32 at;     // the call's offset in the block
+  u32 piece;  // the index in State::shared
+  // for a tail, the word after the call: the guest address the block leaves for, or its offset in
+  // the module
+  std::optional<u32> destination;
+  bool operator==(const SharedCall&) const = default;
+};
+
+// A block's branch through X30, that goes straight to the block of `key` where the image has it in
+// reach
+struct LinkedBranch
+{
+  u32 at;
+  u64 key;
+  bool operator==(const LinkedBranch&) const = default;
+};
+
+// A block compiled for an image from the disc (JitArm64::AotCompileUnit)
+struct Compiled
+{
+  std::vector<u8> code;
+  std::vector<u32> ops, facts;  // each op's address, its offset inside the module being compiled
+  bool ends_in_rfi = false;
+  std::vector<SharedCall> calls;
+  std::vector<LinkedBranch> branches;
+  bool operator==(const Compiled&) const = default;
+};
+
+// What an emit finds that its own code rules out: said, and no image written
+[[noreturn]] void EmitFault(const std::string& what);
+
+// The code of an image made from the disc, and its blocks' records, as they are added
+class DiscCode
+{
+public:
+  // `routines`: the shared routines, the image's first bytes; `shared`: State::shared, as it grows
+  DiscCode(std::span<const u8> routines, const std::vector<std::vector<u8>>& shared)
+      : code(routines.begin(), routines.end()), m_shared(shared)
+  {
+  }
+  void Add(u32 ea, u32 flags, const Compiled& c);
+  // After the last block: the last island, and each branch that reaches its block made direct
+  void Finish();
+  bool Has(u64 key) const { return m_entry_of.contains(key); }
+
+  std::vector<u8> code;
+  std::vector<DiscBlock> blocks;  // in their keys' order, once finished
+  std::vector<u32> facts;         // each distinct list once: how many, then they
+  size_t shared_bytes = 0, direct = 0, branches = 0;
+
+private:
+  void Island();
+  void PutWord(size_t at, u32 word);
+
+  const std::vector<std::vector<u8>>& m_shared;
+  std::map<std::vector<u32>, u32> m_facts_at;
+  std::unordered_map<u64, u32> m_entry_of;
+  // the calls of the blocks since the last island, and every block's branches, by their places here
+  std::vector<SharedCall> m_calls;
+  std::vector<LinkedBranch> m_branches;
+  size_t m_island_at = 0;
+};
+
 struct State
 {
   Mode mode = Mode::Off;
@@ -296,7 +365,6 @@ struct State
   // the links an image gave before any of this run's (a seeded shape run, an emit from an image)
   size_t seed_links = 0;
   const u8* link_stubs = nullptr;
-  u32 link_stub_size = LINK_STUB_SIZE;
   // Modules: the image's, their anchors by hash, and, in an emit, the one being compiled, whether
   // the op being compiled took its relocated immediate from the base, and what found no
   // base-relative code
@@ -306,23 +374,19 @@ struct State
   u32 unit_base = 0;
   bool half_loaded = false;
   u32 unhandled_in_unit = 0;
-  // an emit from the disc: every address the block being compiled can leave to, or tells the guest
-  // to come back to
+  // an image made from the disc, being made or run
   bool from_disc = false;
+  // The rest of its making. Whether the block being compiled has its far code after its near code;
+  // every address it can leave to, or tells the guest to come back to
+  bool far_follows = false;
   std::vector<u32> leaves;
   // its shared code: each distinct piece, and the block's calls to them
-  struct SharedCall
-  {
-    u32 at;     // the call's offset in the block
-    u32 piece;  // the index in shared
-    // for a tail, the word after the call: the guest address the block leaves for, or its offset in
-    // the module
-    std::optional<u32> destination;
-    bool operator==(const SharedCall&) const = default;
-  };
   std::vector<std::vector<u8>> shared;
   std::map<std::vector<u8>, u32> shared_of;
   std::vector<SharedCall> shared_calls;
+  // its branches to blocks
+  std::vector<LinkedBranch> branches;
+  bool links_short = false;  // an exit had no slot left in the link table
   // the compile's facts, as it asks them; emit answers from its record's (emit_facts)
   std::vector<u32> facts;
   const std::vector<u32>* emit_facts = nullptr;
@@ -332,7 +396,7 @@ struct State
   {
     u64 compiled = 0, unresolved_blocks = 0, installs = 0, misses = 0, interp_blocks = 0,
         link_misses = 0, unlinks = 0, fact_refusals = 0, waits = 0,
-        module_moves = 0;
+        module_moves = 0, through_bases = 0;
   } stats;
 };
 

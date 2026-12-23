@@ -65,7 +65,7 @@ void JitArm64::SafeLoadToReg(u32 dest, s32 addr, s32 offsetReg, u32 flags, s32 o
       }
       else
       {
-        ADDI2R(addr_reg, up_reg, offset, addr_reg);
+        AddressFromGuest(addr_reg, addr, offset, update, addr_reg);
       }
     }
     else
@@ -218,7 +218,7 @@ void JitArm64::SafeStoreFromReg(s32 dest, u32 value, s32 regOffset, u32 flags, s
       }
       else
       {
-        ADDI2R(addr_reg, reg_dest, offset, addr_reg);
+        AddressFromGuest(addr_reg, dest, offset, update, addr_reg);
       }
     }
     else
@@ -583,7 +583,7 @@ void JitArm64::lmw(UGeckoInstruction inst)
     ARM64Reg dest_reg = gpr.R(i);
 
     if (a_is_addr_base_reg)
-      ADDI2R(addr_reg, gpr.R(a), offset + (i - d) * 4);
+      AddressFromGuest(addr_reg, a, offset + (i - d) * 4, false);
     else if (i != d)
       ADDI2R(addr_reg, addr_base_reg, (i - d) * 4);
 
@@ -683,7 +683,7 @@ void JitArm64::stmw(UGeckoInstruction inst)
     ARM64Reg src_reg = gpr.R(i);
 
     if (a_is_addr_base_reg)
-      ADDI2R(addr_reg, gpr.R(a), offset + (i - s) * 4);
+      AddressFromGuest(addr_reg, a, offset + (i - s) * 4, false);
     else if (i != s)
       ADDI2R(addr_reg, addr_base_reg, (i - s) * 4);
 

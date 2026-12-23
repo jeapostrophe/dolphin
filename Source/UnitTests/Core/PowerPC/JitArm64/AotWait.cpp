@@ -12,21 +12,14 @@
 #include <vector>
 
 #include "Common/CommonTypes.h"
-#include "Common/Config/Config.h"
-#include "Common/FileUtil.h"
 #include "Common/Swap.h"
-#include "Core/ConfigManager.h"
-#include "Core/Core.h"
 #include "Core/CoreTiming.h"
-#include "Core/HW/CPU.h"
 #include "Core/HW/MMIO.h"
 #include "Core/HW/Memmap.h"
-#include "Core/PowerPC/CachedInterpreter/CachedInterpreter.h"
-#include "Core/PowerPC/JitArm64/Jit.h"
-#include "Core/PowerPC/JitInterface.h"
+// (before gtest, whose TEST is a function of Dolphin's emitters)
+#include "AotImage.h"
 #include "Core/PowerPC/PowerPC.h"
 #include "Core/System.h"
-#include "UICommon/UICommon.h"
 
 #include <fmt/format.h>
 #include <gtest/gtest.h>
@@ -117,30 +110,17 @@ void PokeEvent(Core::System& system, u64 i, s64 late)
   system.GetMemory().Write_U32(poke.word, poke.address);
 }
 
-void SetState(Core::System& system, CPU::State state)
-{
-  *const_cast<CPU::State*>(system.GetCPU().GetStatePtr()) = state;
-}
-
 void EndEvent(Core::System& system, u64, s64 late)
 {
   Take(system, s_end + late);
-  SetState(system, CPU::State::Stepping);
+  Machine::SetState(CPU::State::Stepping);
 }
 
-class TestJit : public JitArm64
+class TestJit : public ImageJit
 {
 public:
-  using JitArm64::JitArm64;
+  using ImageJit::ImageJit;
   u64 Waits() const { return m_aot->stats.waits; }
-  void RunInterpreted()
-  {
-    CachedInterpreter ci(m_system);
-    ci.SetJitTiming(this);
-    ci.Init();
-    ci.Run();
-    ci.Shutdown();
-  }
 };
 
 struct Result
@@ -168,14 +148,10 @@ enum class On
 
 Result RunProgram(const Program& p, On on)
 {
-  auto& system = Core::System::GetInstance();
-  const std::string profile = File::CreateTempDir();
-  Core::DeclareAsCPUThread();
-  UICommon::SetUserDirectory(profile);
-  Config::Init();
-  SConfig::Init();
+  Machine machine;
+  auto& system = machine.system;
   auto& memory = system.GetMemory();
-  memory.Init();
+  auto& timing = system.GetCoreTiming();
   memory.InitMMIO(system);
   int reads = 0;
   memory.GetMMIOMapping()->Register(
@@ -183,19 +159,11 @@ Result RunProgram(const Program& p, On on)
         return ++reads > p.mmio_reads ? 1u : 0u;
       }),
       MMIO::InvalidWrite<u32>());
-  auto& power_pc = system.GetPowerPC();
-  power_pc.Init(PowerPC::CPUCore::Interpreter);
-  auto& timing = system.GetCoreTiming();
-  timing.Init();
 
   JitArm64Aot::Settings settings;
   settings.mode = JitArm64Aot::Mode::Shape;
   settings.log = "/dev/null";
-  JitArm64Aot::Configure(settings);
-  auto owned = std::make_unique<TestJit>(system);
-  TestJit& jit = *owned;
-  system.GetJitInterface().SetJit(std::move(owned));
-  jit.Init();
+  auto& jit = machine.MakeJit<TestJit>(settings);
 
   for (size_t i = 0; i < p.words.size(); i++)
     memory.Write_U32(p.words[i], A + 4 * static_cast<u32>(i));
@@ -219,23 +187,13 @@ Result RunProgram(const Program& p, On on)
     timing.ScheduleEvent(s_pokes[i].at, poke, i);
   timing.ScheduleEvent(s_end, end);
   EXPECT_EQ(start, static_cast<s64>(timing.GetTicks()));
-  SetState(system, CPU::State::Running);
+  Machine::SetState(CPU::State::Running);
   if (on == On::Jit)
     jit.Run();
   else
     jit.RunInterpreted();
   Result result{s_snapshots, jit.Waits()};
 
-  SetState(system, CPU::State::PowerDown);
-  system.GetJitInterface().Shutdown();
-  JitArm64Aot::Configure({});
-  timing.Shutdown();
-  power_pc.Shutdown();
-  memory.Shutdown();
-  SConfig::Shutdown();
-  Config::Shutdown();
-  Core::UndeclareAsCPUThread();
-  File::DeleteDirRecursively(profile);
   return result;
 }
 

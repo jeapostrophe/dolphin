@@ -60,7 +60,7 @@ void JitArm64::psq_lXX(UGeckoInstruction inst)
     if (indexed)
       ADD(addr_reg, gpr.R(inst.RA), gpr.R(inst.RB));
     else
-      ADDI2R(addr_reg, gpr.R(inst.RA), offset, addr_reg);
+      AddressFromGuest(addr_reg, inst.RA, offset, update, addr_reg);
   }
   else
   {
@@ -225,7 +225,7 @@ void JitArm64::psq_stXX(UGeckoInstruction inst)
     if (indexed)
       ADD(addr_reg, gpr.R(inst.RA), gpr.R(inst.RB));
     else
-      ADDI2R(addr_reg, gpr.R(inst.RA), offset, addr_reg);
+      AddressFromGuest(addr_reg, inst.RA, offset, update, addr_reg);
   }
   else
   {

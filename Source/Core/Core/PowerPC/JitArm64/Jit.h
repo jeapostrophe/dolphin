@@ -3,12 +3,15 @@
 
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
+#include <functional>
 #include <map>
 #include <memory>
-#include <string>
 #include <optional>
 #include <span>
+#include <string>
 
 #include "Common/Arm64Emitter.h"
 #include "Common/RangeSizeSet.h"
@@ -202,6 +205,14 @@ public:
 
   void rlwinmx_internal(UGeckoInstruction inst, u32 sh);
 
+  // Whether the register cache must leave `reg` alone: it is a HostBase's
+  bool HoldsHostBase(Arm64Gen::ARM64Reg reg) const
+  {
+    return AotDiscForm() && std::ranges::any_of(m_host_bases, [reg](const HostBase& b) {
+             return DecodeReg(b.host) == DecodeReg(reg);
+           });
+  }
+
 protected:
   struct FastmemArea
   {
@@ -216,11 +227,12 @@ protected:
 
   bool HandleFunctionHooking(u32 address);
 
-  // Simple functions to switch between near and far code emitting. The AOT form has no far code
-  // (a block's code must be one range): what would go there is emitted inline and branched over.
+  // Simple functions to switch between near and far code emitting. A block's code in the AOT form
+  // is one range: in an image from the disc its far code follows its near code (DoJitInOneRange);
+  // elsewhere what would go there is emitted inline and branched over.
   void SwitchToFarCode()
   {
-    if (m_aot)
+    if (m_aot && !m_aot->far_follows)
     {
       m_aot_far_skip = B();
       m_in_far_code = true;
@@ -231,13 +243,14 @@ protected:
     m_near_code_write_failed = HasWriteFailed();
     SetCodePtrUnsafe(m_far_code.GetWritableCodePtr(), m_far_code.GetWritableCodeEnd(),
                      m_far_code.HasWriteFailed());
-    AlignCode16();
+    if (!m_aot)
+      AlignCode16();
     m_in_far_code = true;
   }
 
   void SwitchToNearCode()
   {
-    if (m_aot)
+    if (m_aot && !m_aot->far_follows)
     {
       SetJumpTarget(m_aot_far_skip);
       m_in_far_code = false;
@@ -360,7 +373,7 @@ protected:
   // Links: the slot of the exits to `destination` under the current feature flags (shape assigns
   // one and logs it; emit has them from the log), and a block's slot pointed at it once installed.
   u32 AotLinkSlot(u32 destination);
-  void AotSkipWait(u32 destination);
+  bool AotSkipWait(u32 destination);  // whether it emitted a skip
   // Facts (JitArm64_Aot.cpp): a compile asks each through AotFact in every mode; AotFactLive is
   // the one place each is answered from the machine's state, and AotFactsHold asks it again when
   // a load installs an image's block at `ea`.
@@ -371,12 +384,14 @@ protected:
   // Whether the block code_block holds, at `ea`, may assume its one GQR is 0 (checked at its start)
   bool AssumesNoPairedQuantize(u32 ea) const;
   void AotLink(const JitBlock& block);
+  void AotLoadLinkSlot(u32 k);
+  void AotStartUnit();  // before each compile of a block: nothing noted of it yet
   // The key of an exit to `destination` from the code being compiled, and of an installed block.
   u64 AotLinkKey(u32 destination) const;
   u64 AotBlockKey(const JitBlock& block) const;
   // The next slot for `key`; false when the table is full or holds it already.
   bool AotAddLink(u64 key);
-  // Link k's stub's code at `at` (link_stub_size bytes; the caller makes it executable).
+  // Link k's stub's code at `at` (LINK_STUB_SIZE bytes; the caller makes it executable).
   void AotEmitLinkStub(u8* at, u32 k);
   const u8* AotLinkStub(u32 k) const;
   std::vector<u32> AotBlockHooks() const;
@@ -385,7 +400,8 @@ protected:
   void AotShutdown();
   bool AotSelfTest(std::string* why);
   [[noreturn]] void AotEmit();
-  // The image of `code` (the routines, then the blocks; the links' stubs are added here) and of
+  // The image of `code` (the routines, then the blocks; the links' stubs are
+  // added here, but for an image from the disc) and of
   // `records`, `nblocks` blocks of the format `version`: its meta; and its two files, written.
   std::vector<u8> AotImageMeta(std::vector<u8>* code, u32 version, u32 nblocks,
                                const std::vector<u32>& records);
@@ -396,8 +412,7 @@ protected:
   // (`leaves`: the guest may run from there, so an emit from the disc compiles that block too)
   void GuestAddress2R(Arm64Gen::ARM64Reg rd, u32 address, bool leaves = true);
   void AotLeaves(u32 address);
-  static void AotModuleAddress(Arm64Gen::ARM64XEmitter& e, Arm64Gen::ARM64Reg rd, u32 module,
-                               u32 offset);
+  void AotModuleAddress(Arm64Gen::ARM64Reg rd, u32 module, u32 offset);
   // the offset of an address inside the module being compiled;
   std::optional<u32> AotUnitOffset(u32 address) const;
   // whether the op there has an immediate that moves with the base; that immediate of the op being
@@ -425,15 +440,32 @@ protected:
   // The RAM `em_address` is in and its offset there, or none; whether a module's text is at `base`.
   std::span<const u8> AotLiveRam(u32 em_address, u32* at);
   bool AotModuleIsAt(const JitArm64Aot::Module& m, u32 base);
-  // Code held once (JitArm64_AotDisc.cpp, "The shared code"): whether this compile shares it; at a
-  // site, the call, for a tail with the guest address the block leaves for; the code just emitted
-  // at `begin`, taken out of the block for the last call; and a tail whole: DISPATCHER_PC =
-  // `destination`, then what `emit` emits, which does not come back.
-  bool AotShares() const;
+  // Whether this is the form of an image made from the disc (JitArm64_AotForm.cpp): the rest of these
+  // are of it alone.
+  bool AotDiscForm() const { return m_aot && m_aot->from_disc; }
+  // Code held once ("The shared code"): at a site, the call, for a tail with the guest address the
+  // block leaves for; the code just emitted at `begin`, taken out of the block for the last call;
+  // and a tail whole: DISPATCHER_PC = `destination`, then what `emit` emits, which does not come
+  // back.
   void AotCallShared(std::optional<u32> destination = std::nullopt);
   void AotTakeShared(const u8* begin);
-  template <typename Emit>
-  void AotShareTail(u32 destination, Emit emit);
+  void AotShareTail(u32 destination, const std::function<void()>& emit);
+  // What `emit` emits, in the far code whether or not that is where the code is now
+  void InFarCode(const std::function<void()>& emit);
+  // DoJit twice, for one range: the near code, then the far code.
+  bool DoJitInOneRange(u32 em_address, JitBlock* b, u32 nextPC);
+  // The exit to `destination`, once the cycles are charged and the flags say whether time is left
+  // ("Exits"); with `pushed` (AotPushReturn's), a call that returns to `return_address`.
+  void AotWriteLinkedExit(u32 destination, u8* pushed = nullptr, u32 return_address = 0);
+  // The return stack ("Returns"): a call's entry, keeping the flags, `reg` holding the guest
+  // address or INVALID_REG; the code after the call is where it returns to.
+  u8* AotPushReturn(u32 return_address, Arm64Gen::ARM64Reg reg);
+  void AotReturnsHere(u8* pushed, u32 return_address);
+  // Before each entry is pushed: empties a stack that is full. Keeps the flags, and all but `temp`.
+  void AotKeepStackShallow(Arm64Gen::ARM64Reg temp);
+  // Compiles the block at `ea` for an image from the disc and takes it out of the code space; false
+  // where it did not compile.
+  bool AotCompileUnit(u32 ea, JitArm64Aot::Compiled* out);
   [[noreturn]] void AotEmitDisc();
   [[noreturn]] void AotCheck();
   // Space for a table of 8 quantized routines, `which` of AotQuantizedTables(): in the code, or for
@@ -446,6 +478,46 @@ protected:
   JitBlock* m_aot_last_block = nullptr;
   Arm64Gen::FixupBranch m_aot_far_skip;
 
+  // An image from the disc: accesses at offsets [low, end) from one guest register, which no op
+  // between them writes, go through `host`: the host address of the register's value plus `low`, or
+  // 0 where that window is not all in one page of plain RAM (JitArm64_AotForm.cpp, "Page
+  // lookups").
+  struct HostBase
+  {
+    Arm64Gen::ARM64Reg host;  // kept out of the register cache (Arm64GPRCache::GetAllocationOrder)
+    int guest = -1;           // none while -1
+    s32 low = 0, end = 0;
+    u32 last = 0;  // the op, by index, that uses it last
+  };
+  std::array<HostBase, 2> m_host_bases{{{Arm64Gen::ARM64Reg::X27}, {Arm64Gen::ARM64Reg::X25}}};
+  // How the address of the access being compiled was made: addr = R(guest) + offset, by the code in
+  // [begin, end). Or, for an op that leaves that address in the guest register: what it is an offset
+  // of 0 from then
+  struct GuestOffset
+  {
+    const u8* begin = nullptr;
+    const u8* end = nullptr;
+    Arm64Gen::ARM64Reg addr = Arm64Gen::ARM64Reg::INVALID_REG;
+    Arm64Gen::ARM64Reg base = Arm64Gen::ARM64Reg::INVALID_REG;
+    int guest = -1;
+    s32 offset = 0;
+    bool update = false;
+  } m_guest_offset;
+  // Emits that (ADDI2R, with its `scratch`), and notes it for the access
+  void AddressFromGuest(Arm64Gen::ARM64Reg addr, u32 guest, s32 offset, bool update,
+                        Arm64Gen::ARM64Reg scratch = Arm64Gen::ARM64Reg::INVALID_REG);
+  // The base that serves the `size` bytes there, or null; one for them and the accesses after them,
+  // or null where those are few.
+  const HostBase* FindHostBase(const GuestOffset& from, s32 size) const;
+  HostBase* MakeHostBase(const GuestOffset& from, s32 size);
+  // `base`'s register, after the access that made it, at `offset` from the guest register: its
+  // page's host address is in X30, and its place in the page in X0
+  void EmitHostBase(const HostBase& base, s32 offset);
+  void AccessThroughBase(const HostBase& base, u32 flags, Arm64Gen::ARM64Reg RS, s32 offset);
+  // After each op: the bases it was the last to use. And all of them: what is mapped may change
+  void EndHostBases();
+  void ForgetHostBases();
+
   void Trace();
 
   // Finds a free memory region and sets the near and far code emitters to point at that region.
@@ -455,7 +527,7 @@ protected:
 
   void DoDownCount();
   void Cleanup();
-  void ResetStack();
+  void ResetStack(Arm64Gen::ARM64Reg temp = Arm64Gen::ARM64Reg::X0);
 
   void FreeRanges();
   void GenerateAsmAndResetFreeMemoryRanges();
