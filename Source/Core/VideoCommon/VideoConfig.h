@@ -104,7 +104,8 @@ enum class VertexLoaderType : int
 {
   Native,
   Software,
-  Compare
+  Compare,
+  Columns,  // VertexLoaderColumns, or Software where there is none
 };
 
 // Bitmask containing information about which configuration has changed for the backend.

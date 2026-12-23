@@ -27,6 +27,7 @@
 #include "VideoCommon/VertexLoaderX64.h"
 #elif defined(_M_ARM_64)
 #include "VideoCommon/VertexLoaderARM64.h"
+#include "VideoCommon/VertexLoaderColumns.h"
 #endif
 
 // a hacky implementation to compare two vertex loaders
@@ -237,7 +238,12 @@ std::unique_ptr<VertexLoaderBase> VertexLoaderBase::CreateVertexLoader(const TVt
 {
   const VertexLoaderType loader_type = g_ActiveConfig.vertex_loader_type;
 
-  if (loader_type == VertexLoaderType::Software)
+#if defined(_M_ARM_64)
+  if (loader_type == VertexLoaderType::Columns)
+    return std::make_unique<VertexLoaderColumns>(vtx_desc, vtx_attr);
+#endif
+
+  if (loader_type == VertexLoaderType::Software || loader_type == VertexLoaderType::Columns)
   {
     return std::make_unique<VertexLoader>(vtx_desc, vtx_attr);
   }

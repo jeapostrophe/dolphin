@@ -260,6 +260,8 @@ elseif(_M_ARM_64)
   target_sources(videocommon PRIVATE
     VertexLoaderARM64.cpp
     VertexLoaderARM64.h
+    VertexLoaderColumns.cpp
+    VertexLoaderColumns.h
     TextureDecoder_Generic.cpp
   )
 else()

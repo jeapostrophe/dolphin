@@ -105,7 +105,7 @@ static void ConfigureAot(const std::string& disc)
   if (settings.mode == JitArm64Aot::Mode::Off)
     return;
   Config::SetBase(Config::MAIN_CPU_CORE, PowerPC::CPUCore::JITARM64);
-  Config::SetBase(Config::GFX_VERTEX_LOADER_TYPE, VertexLoaderType::Software);
+  Config::SetBase(Config::GFX_VERTEX_LOADER_TYPE, VertexLoaderType::Columns);
   // FPSCR's FPRF as the interpreter computes it, so a miss the Cached Interpreter runs leaves FPRF
   // as the image's code would (the rest of what it leaves alike: JitArm64_Aot.h)
   Config::SetBase(Config::MAIN_FPRF, true);
@@ -674,7 +674,7 @@ bool retro_load_game(const struct retro_game_info* game)
       Config::SetBase(Config::MAIN_CPU_CORE, PowerPC::CPUCore::CachedInterpreter);
     }
 
-    Config::SetBase(Config::GFX_VERTEX_LOADER_TYPE, VertexLoaderType::Software);
+    Config::SetBase(Config::GFX_VERTEX_LOADER_TYPE, VertexLoaderType::Columns);
 
     OSD::AddMessage("CPU: Just in time compiler disabled as unavailable on your system", OSD::Duration::NORMAL);
   }

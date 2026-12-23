@@ -1,20 +1,37 @@
 // Copyright 2014 Dolphin Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <array>
 #include <bit>
+#include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <memory>
+#include <random>
 #include <tuple>
 #include <unordered_set>
+#include <vector>
 
+#ifndef _WIN32
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+
+#include <fmt/format.h>
 #include <gtest/gtest.h>  // NOLINT
 
 #include "Common/MathUtil.h"
+#include "Common/Swap.h"
 #include "VideoCommon/CPMemory.h"
 #include "VideoCommon/DataReader.h"
 #include "VideoCommon/OpcodeDecoding.h"
+#include "VideoCommon/VertexLoader.h"
 #include "VideoCommon/VertexLoaderBase.h"
+#ifdef _M_ARM_64
+#include "VideoCommon/VertexLoaderColumns.h"
+#endif
 #include "VideoCommon/VertexLoaderManager.h"
+#include "VideoCommon/VertexLoader_Color.h"
 
 TEST(VertexLoaderUID, UniqueEnough)
 {
@@ -1079,3 +1096,400 @@ static void PrintTo(const NormalComponentCount& t, std::ostream* os)
 {
   *os << fmt::to_string(t);
 }
+
+#ifdef _M_ARM_64
+// VertexLoaderColumns against the software loader: what the two write, how many vertices they load
+// and what they leave for zfreeze, to the bit.
+class VertexLoaderColumnsTest : public testing::Test
+{
+protected:
+  // Bytes that end where memory does: one read or written past them faults
+  class Edge
+  {
+  public:
+    Edge()
+    {
+      m_page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+      m_begin = static_cast<u8*>(
+          mmap(nullptr, SIZE + m_page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0));
+      if (m_begin == MAP_FAILED || mprotect(m_begin + SIZE, m_page, PROT_NONE))
+        std::abort();
+    }
+    ~Edge() { munmap(m_begin, SIZE + m_page); }
+    Edge(const Edge&) = delete;
+    Edge& operator=(const Edge&) = delete;
+    u8* Begin() const { return m_begin; }
+    u8* End() const { return m_begin + SIZE; }
+    static constexpr size_t SIZE = 1 << 20;
+
+  private:
+    size_t m_page;
+    u8* m_begin;
+  };
+
+  u32 Below(u32 n) { return static_cast<u32>(m_random() % n); }
+
+  // Any bytes, and among them NaNs, quiet and signaling, denormals, infinities and zeros
+  void Fill(const Edge& edge)
+  {
+    constexpr std::array<u32, 10> ODD = {0x7fc00000, 0xffc12345, 0x7f800001, 0xffa00000,
+                                         0x00000001, 0x807fffff, 0x7f800000, 0xff800000,
+                                         0x00000000, 0x80000000};
+    for (u8* at = edge.Begin(); at < edge.End(); at += 4)
+    {
+      const u32 word = Common::swap32(Below(4) ? static_cast<u32>(m_random()) :
+                                                 ODD[Below(static_cast<u32>(ODD.size()))]);
+      std::memcpy(at, &word, 4);
+    }
+  }
+
+  static auto Zfreeze()
+  {
+    return std::tie(VertexLoaderManager::position_matrix_index_cache,
+                    VertexLoaderManager::position_cache, VertexLoaderManager::normal_cache,
+                    VertexLoaderManager::tangent_cache, VertexLoaderManager::binormal_cache);
+  }
+
+  struct Left
+  {
+    int count;
+    std::vector<u8> written;
+    std::vector<u32> caches;
+    bool operator==(const Left&) const = default;
+  };
+
+  Left Run(VertexLoaderBase& loader, const u8* src, int count)
+  {
+    // what no loader writes, so that what is not written shows
+    std::apply([](auto&... cache) { (std::memset(cache.data(), 0xAB, sizeof(cache)), ...); },
+               Zfreeze());
+    const size_t size = static_cast<size_t>(count) * loader.m_native_vtx_decl.stride;
+    u8* const dst = m_out.End() - size;
+    std::memset(dst - 64, 0xCD, size + 64);
+    Left left{};
+    left.count = loader.RunVertices(src, dst, count);
+    // (past the last it kept, the software loader leaves what it wrote of a skipped vertex)
+    left.written.assign(dst - 64, dst + left.count * loader.m_native_vtx_decl.stride);
+    std::apply(
+        [&](const auto&... cache) {
+          const auto add = [&](const auto& c) {
+            const u32* const words = reinterpret_cast<const u32*>(c.data());
+            left.caches.insert(left.caches.end(), words, words + sizeof(c) / 4);
+          };
+          (add(cache), ...);
+        },
+        Zfreeze());
+    return left;
+  }
+
+  // False, saying what of, where they part
+  bool Same(const TVtxDesc& desc, const VAT& vat, const u8* src, int count)
+  {
+    VertexLoaderColumns columns(desc, vat);
+    VertexLoader software(desc, vat);
+    const Left ours = Run(columns, src, count), want = Run(software, src, count);
+    m_skipped += want.count != count;
+    if (ours == want)
+      return true;
+    ADD_FAILURE() << fmt::format("{:08x} {:08x}, {:08x} {:08x} {:08x}, {} vertices ({}, {})",
+                                 desc.low.Hex, desc.high.Hex, vat.g0.Hex, vat.g1.Hex, vat.g2.Hex,
+                                 count, ours.count, want.count);
+    return false;
+  }
+
+  std::mt19937 m_random{1};
+  std::array<u8, 256> m_index_bytes{};  // by place in the vertex: 1 an index's high byte, 2 its low
+  u32 m_past = 0;                       // bytes that a direct color is read past its end
+  Edge m_arrays, m_vertices, m_out;
+  u32 m_skipped = 0;
+};
+
+// Each way to load one attribute, alone beside a position: every index, type and number of
+// components, every stride an array can have, from every alignment, the data and the vertices
+// ending where memory does. With the guest's denormals kept and flushed.
+TEST_F(VertexLoaderColumnsTest, EveryAttribute)
+{
+  Fill(m_arrays);
+  constexpr u32 MOST_INDEX = 5;
+  u32 ran = 0;
+  const auto check = [&](TVtxDesc desc, VAT vat, CPArray array, u32 element) {
+    for (u32 stride = 0; stride < 256; stride++)
+    {
+      for (u32 off = 0; off < 4; off++)
+      {
+        const int count = 1 + static_cast<int>((stride + off) % 5);
+        const u32 size = VertexLoaderBase::GetVertexSize(desc, vat);
+        u8* const src = m_vertices.End() - off - size * count - m_past;
+        for (u8* at = src; at < m_vertices.End(); at++)
+          *at = static_cast<u8>(m_random());
+        // small indices, wherever one may be
+        if (array != CPArray::XF_A)
+        {
+          for (u32 at = 0; at < size * count; at++)
+            src[at] = m_index_bytes[at % size] == 1 ? 0 :
+                      m_index_bytes[at % size] == 2 ? static_cast<u8>(Below(MOST_INDEX + 1)) :
+                                                      src[at];
+          g_main_cp_state.array_strides[array] = stride;
+          VertexLoaderManager::cached_arraybases[array] =
+              m_arrays.End() - off - MOST_INDEX * stride - element;
+        }
+        else if (stride)  // nothing indexed: one stride is all of them
+        {
+          break;
+        }
+        for (const u64 fpcr : {u64{0}, u64{1} << 24})  // FZ
+        {
+          __asm__ volatile("msr fpcr, %0" : : "r"(fpcr));
+          const bool same = Same(desc, vat, src, count);
+          __asm__ volatile("msr fpcr, %0" : : "r"(u64{0}));
+          ran++;
+          if (!same)
+            return false;
+        }
+      }
+    }
+    return true;
+  };
+  constexpr std::array INDICES = {VertexComponentFormat::Direct, VertexComponentFormat::Index8,
+                                  VertexComponentFormat::Index16};
+  // Marks where the vertex holds an index: its high byte 0, its low byte small
+  const auto index_at = [&](u32 at, VertexComponentFormat type) {
+    if (type == VertexComponentFormat::Index16)
+      m_index_bytes[at++] = 1;
+    if (IsIndexed(type))
+      m_index_bytes[at++] = 2;
+    return at;
+  };
+  for (const VertexComponentFormat type : INDICES)
+  {
+    const auto of = [type](CPArray array) { return IsIndexed(type) ? array : CPArray::XF_A; };
+    for (u32 f = 0; f < 8; f++)
+    {
+      const ComponentFormat format = static_cast<ComponentFormat>(f);
+      const u32 bytes = GetElementSize(format);
+      for (u32 elements = 0; elements < 2; elements++)
+      {
+        TVtxDesc desc;
+        VAT vat;
+        desc.low.Position = type;
+        vat.g0.PosElements = static_cast<CoordComponentCount>(elements);
+        vat.g0.PosFormat = format;
+        vat.g0.PosFrac = Below(32);
+        m_index_bytes = {};
+        index_at(0, type);
+        ASSERT_TRUE(check(desc, vat, of(CPArray::Position), bytes * (2 + elements)));
+
+        desc.low.Position = VertexComponentFormat::Direct;
+        vat.g0.PosFormat = ComponentFormat::Byte;
+        const u32 after = 2 + elements;
+        if (format <= ComponentFormat::Float)  // the software loader takes no other here
+        {
+          desc.high.Tex0Coord = type;
+          vat.g0.Tex0CoordElements = static_cast<TexComponentCount>(elements);
+          vat.g0.Tex0CoordFormat = format;
+          vat.g0.Tex0Frac = static_cast<u8>(Below(32));
+          m_index_bytes = {};
+          index_at(after, type);
+          ASSERT_TRUE(check(desc, vat, of(CPArray::TexCoord0), bytes * (1 + elements)));
+        }
+
+        desc.high.Hex = 0;
+        desc.low.Normal = type;
+        vat.g0.NormalElements = static_cast<NormalComponentCount>(elements);
+        vat.g0.NormalFormat = format;
+        for (const bool index3 : {false, true})
+        {
+          vat.g0.NormalIndex3 = index3;
+          m_index_bytes = {};
+          u32 at = after;
+          for (u32 i = 0; i < (index3 && elements ? 3u : 1u); i++)
+            at = index_at(at, type);
+          ASSERT_TRUE(check(desc, vat, of(CPArray::Normal), bytes * (elements ? 9 : 3)));
+        }
+      }
+    }
+    for (u32 f = 0; f <= static_cast<u32>(ColorFormat::RGBA8888); f++)
+    {
+      TVtxDesc desc;
+      VAT vat;
+      desc.low.Position = VertexComponentFormat::Direct;
+      vat.g0.PosFormat = ComponentFormat::Byte;
+      desc.low.Color0 = type;
+      vat.g0.Color0Comp = static_cast<ColorFormat>(f);
+      m_index_bytes = {};
+      index_at(2, type);
+      const u32 size =
+          VertexLoader_Color::GetSize(VertexComponentFormat::Direct, vat.g0.Color0Comp);
+      // (the software loader reads four bytes of an RGB888)
+      const bool past = vat.g0.Color0Comp == ColorFormat::RGB888;
+      m_past = past && !IsIndexed(type);
+      ASSERT_TRUE(check(desc, vat, of(CPArray::Color0), size + past));
+      m_past = 0;
+    }
+  }
+  EXPECT_GT(ran, 200000u);
+}
+
+// Each format that has a loop of its own, and those a step away from one that have none, with the
+// arrays and the vertices ending where memory does, and with a vertex to skip in each place.
+TEST_F(VertexLoaderColumnsTest, WholeVertices)
+{
+  Fill(m_arrays);
+  constexpr u32 MOST_INDEX = 9;
+  u32 whole = 0, formats = 0;
+  for (u32 n = 0; n < 2 * 4 * 4 * 4 * 4 * 4 * 2 * 8; n++)
+  {
+    u32 rest = n;
+    const auto pick = [&rest](u32 of) { return std::exchange(rest, rest / of) % of; };
+    TVtxDesc desc;
+    VAT vat;
+    desc.low.PosMatIdx = pick(2) != 0;
+    desc.low.Position = static_cast<VertexComponentFormat>(pick(4));
+    desc.low.Normal = static_cast<VertexComponentFormat>(pick(4));
+    desc.low.Color0 = static_cast<VertexComponentFormat>(pick(4));
+    desc.high.Tex0Coord = static_cast<VertexComponentFormat>(pick(4));
+    desc.high.Tex1Coord = static_cast<VertexComponentFormat>(pick(4));
+    vat.g0.PosElements = static_cast<CoordComponentCount>(pick(2));
+    vat.g0.PosFormat = vat.g0.NormalFormat = vat.g0.Tex0CoordFormat = vat.g1.Tex1CoordFormat =
+        ComponentFormat::Float;
+    vat.g0.Color0Comp = ColorFormat::RGBA8888;
+    vat.g0.Tex0CoordElements = vat.g1.Tex1CoordElements = TexComponentCount::ST;
+    vat.g0.PosFrac = vat.g0.Tex0Frac = 5;  // of no float
+    switch (pick(8))
+    {
+    case 1:
+      vat.g0.PosFormat = ComponentFormat::Short;
+      break;
+    case 2:
+      vat.g0.NormalElements = NormalComponentCount::NTB;
+      break;
+    case 3:
+      vat.g0.Color0Comp = ColorFormat::RGBA4444;
+      break;
+    case 4:
+      vat.g1.Tex1CoordFormat = ComponentFormat::UByte;
+      break;
+    case 5:
+      desc.low.Color1 = VertexComponentFormat::Index8;
+      break;
+    case 6:
+      desc.low.Tex0MatIdx = true;
+      break;
+    case 7:
+      vat.g0.Tex0CoordElements = TexComponentCount::S;
+      break;
+    }
+    if (desc.low.Position == VertexComponentFormat::NotPresent)
+      continue;
+    formats++;
+    whole += VertexLoaderColumns(desc, vat).IsWhole();
+
+    // Small indices, by where the vertex holds them (VertexLoaderBase::GetVertexSize's order)
+    std::vector<u32> low_bytes, high_bytes;
+    u32 at = std::popcount(desc.low.Hex & 0x1ff);
+    const u32 position = at;
+    const auto place = [&](VertexComponentFormat type, u32 size) {
+      if (type == VertexComponentFormat::Index16)
+        high_bytes.push_back(at++);
+      if (IsIndexed(type))
+        low_bytes.push_back(at++);
+      else if (type == VertexComponentFormat::Direct)
+        at += size;
+    };
+    const u32 vectors = vat.g0.NormalElements == NormalComponentCount::NTB ? 9 : 3;
+    place(desc.low.Position, GetElementSize(vat.g0.PosFormat) *
+                                 (vat.g0.PosElements == CoordComponentCount::XY ? 2 : 3));
+    place(desc.low.Normal, sizeof(float) * vectors);
+    place(desc.low.Color0, vat.g0.Color0Comp == ColorFormat::RGBA8888 ? 4 : 2);
+    place(desc.low.Color1, 4);
+    place(desc.high.Tex0Coord, vat.g0.Tex0CoordElements == TexComponentCount::S ? 4 : 8);
+    place(desc.high.Tex1Coord, 2 * GetElementSize(vat.g1.Tex1CoordFormat));
+    const u32 size = VertexLoaderBase::GetVertexSize(desc, vat);
+    ASSERT_EQ(at, size);
+
+    for (const int count : {1, 2, 3, 4, 11})
+    {
+      for (u8 i = 0; i < 12; i++)
+      {
+        const CPArray array = CPArray::Position + i;
+        const u32 stride = Below(256), element = i == 0 ? 12 : i == 1 ? 36 : i < 4 ? 4 : 8;
+        g_main_cp_state.array_strides[array] = stride;
+        VertexLoaderManager::cached_arraybases[array] =
+            m_arrays.End() - MOST_INDEX * stride - element;
+      }
+      u8* const src = m_vertices.End() - size * count;
+      for (u8* byte = src; byte < m_vertices.End(); byte++)
+        *byte = static_cast<u8>(m_random());
+      for (int v = 0; v < count; v++)
+      {
+        for (const u32 byte : high_bytes)
+          src[v * size + byte] = 0;
+        for (const u32 byte : low_bytes)
+          src[v * size + byte] = static_cast<u8>(Below(MOST_INDEX + 1));
+      }
+      ASSERT_TRUE(Same(desc, vat, src, count));
+      if (!IsIndexed(desc.low.Position))
+        continue;
+      // (the software loader reads the array at the index of a vertex it skips)
+      g_main_cp_state.array_strides[CPArray::Position] = 0;
+      const u32 bytes = desc.low.Position == VertexComponentFormat::Index16 ? 2 : 1;
+      std::memset(src + Below(count) * size + position, 0xff, bytes);
+      ASSERT_TRUE(Same(desc, vat, src, count));
+    }
+  }
+  // 2 matrices by 2 positions by: indexed, 2 by 3 normals by 3 colors by 5 pairs of coordinates;
+  // direct, 2 by 2 by 3. Of each eight a format is made in, those whose step is of something it has
+  // not are the same format again.
+  EXPECT_GE(whole, 2u * 2 * (2 * 3 * 3 * 5 + 2 * 2 * 3));
+  EXPECT_LT(whole, formats);
+  EXPECT_GT(m_skipped, 1000u);
+}
+
+// Any formats, all attributes and texture matrices among them, vertices to skip among them.
+TEST_F(VertexLoaderColumnsTest, AnyFormat)
+{
+  Fill(m_arrays);
+  Fill(m_vertices);
+  for (u32 n = 0; n < 30000; n++)
+  {
+    TVtxDesc desc;
+    VAT vat;
+    desc.low.Hex = m_random() & 0x1ffff;
+    desc.high.Hex = m_random() & 0xffff;
+    if (Below(3))  // as games have them: few texture coordinates, no texture matrices
+    {
+      desc.low.Hex &= ~0x1feu;
+      desc.high.Hex &= 0xf;
+    }
+    if (desc.low.Position == VertexComponentFormat::NotPresent)
+      desc.low.Position = VertexComponentFormat::Index16;
+    vat.g0.Hex = static_cast<u32>(m_random());
+    vat.g1.Hex = static_cast<u32>(m_random());
+    vat.g2.Hex = static_cast<u32>(m_random());
+    if (vat.g0.Color0Comp > ColorFormat::RGBA8888)
+      vat.g0.Color0Comp = ColorFormat::RGB565;
+    if (vat.g0.Color1Comp > ColorFormat::RGBA8888)
+      vat.g0.Color1Comp = ColorFormat::RGBA6666;
+    // nor a texture coordinate's format past Float
+    const auto valid = [](u32* hex, u32 at) {
+      if ((*hex >> at & 7) > static_cast<u32>(ComponentFormat::Float))
+        *hex &= ~(4u << at);
+    };
+    valid(&vat.g0.Hex, 22);
+    for (const u32 at : {1, 10, 19, 28})
+      valid(&vat.g1.Hex, at);
+    for (const u32 at : {6, 15, 24})
+      valid(&vat.g2.Hex, at);
+    // any 16-bit index stays inside: 65,535 * 15 bytes and one element
+    for (u8 i = 0; i < 12; i++)
+    {
+      const CPArray array = CPArray::Position + i;
+      VertexLoaderManager::cached_arraybases[array] = m_arrays.Begin() + Below(4096);
+      g_main_cp_state.array_strides[array] = Below(16);
+    }
+    const int count = 1 + static_cast<int>(Below(40));
+    ASSERT_TRUE(Same(desc, vat, m_vertices.Begin() + Below(Edge::SIZE / 2), count));
+  }
+  EXPECT_GT(m_skipped, 100u);
+}
+#endif
