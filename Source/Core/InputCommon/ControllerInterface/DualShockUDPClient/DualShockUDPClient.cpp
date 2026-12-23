@@ -16,6 +16,7 @@
 #include "Common/Flag.h"
 #include "Common/Logging/Log.h"
 #include "Common/MathUtil.h"
+#include "Common/Network.h"
 #include "Common/Random.h"
 #include "Common/ScopeGuard.h"
 #include "Common/StringUtil.h"
@@ -419,7 +420,7 @@ void InputBackend::Restart()
 
 void InputBackend::ConfigChanged()
 {
-  const bool servers_enabled = Config::Get(Settings::SERVERS_ENABLED);
+  const bool servers_enabled = Config::Get(Settings::SERVERS_ENABLED) && !Common::IsOffline();
   const std::string servers_setting = Config::Get(Settings::SERVERS);
 
   std::string new_servers_setting;

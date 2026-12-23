@@ -6,6 +6,7 @@
 #include <memory>
 
 #include "Common/CommonTypes.h"
+#include "Common/Network.h"
 #include "Core/HW/EXI/EXI_DeviceAD16.h"
 #include "Core/HW/EXI/EXI_DeviceAGP.h"
 #include "Core/HW/EXI/EXI_DeviceBaseboard.h"
@@ -22,7 +23,6 @@
 #include "Core/HW/EXI/EXI_DeviceMic.h"
 #else
 #include "Common/MsgHandler.h"
-#include "Common/Network.h"
 #endif
 
 namespace ExpansionInterface

@@ -30,6 +30,7 @@
 #include "Common/FileUtil.h"
 #include "Common/Logging/Log.h"
 #include "Common/MsgHandler.h"
+#include "Common/Network.h"
 #include "Common/OneShotEvent.h"
 #include "Common/ScopeGuard.h"
 #include "Common/StringUtil.h"
@@ -400,7 +401,7 @@ static void CpuThread(Core::System& system, const std::optional<std::string> sav
     else
 #endif
     {
-      int gdb_port = Config::Get(Config::MAIN_GDB_PORT);
+      const int gdb_port = Common::IsOffline() ? -1 : Config::Get(Config::MAIN_GDB_PORT);
       if (gdb_port > 0 && !AchievementManager::GetInstance().IsHardcoreModeActive())
       {
         GDBStub::Init(gdb_port);

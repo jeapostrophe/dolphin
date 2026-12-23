@@ -529,6 +529,10 @@ void InitDIMM(const DiscIO::Volume& volume)
 
 static int PlatformPoll(std::span<WSAPOLLFD> pfds, std::chrono::milliseconds timeout)
 {
+  // Of no socket, forever: a state's sockets have no host socket when offline (DoState)
+  if (pfds.empty() && timeout.count() < 0)
+    return 0;
+
 #if defined(_WIN32)
   return WSAPoll(pfds.data(), ULONG(pfds.size()), INT(timeout.count()));
 #else

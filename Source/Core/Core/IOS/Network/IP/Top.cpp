@@ -1059,6 +1059,20 @@ IPCReply NetIPTopDevice::HandleGetInterfaceOptRequest(const IOCtlVRequest& reque
                request.in_vectors.size() > 1 ? request.in_vectors[1].address : 0,
                request.in_vectors.size() > 1 ? request.in_vectors[1].size : 0);
 
+  if (Common::IsOffline())
+  {
+    switch (param2)
+    {
+    case 0xb003:  // no name server
+      memory.Write_U64(0, request.io_vectors[0].address);
+      return IPCReply(0);
+    case 0x1005:  // no link
+    case 0x4002:  // no address
+      memory.Write_U32(0, request.io_vectors[0].address);
+      return IPCReply(0);
+    }
+  }
+
   switch (param2)
   {
   case 0xb003:  // dns server table

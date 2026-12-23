@@ -27,8 +27,9 @@ namespace Common
 // is opened or a name looked up for the core or a game: HttpRequest (WiiConnect24, and every other
 // HTTP user), the Wii's sockets and names (WiiSockMan::NewSocket, IP/Top.cpp), the GameCube's
 // network adapters, modem, USB Gecko and linked GBA (EXIDevice_Create, SIDevice_Create), a Triforce
-// board's sockets (AMMediaboard.cpp). A game sees a Wii with no connection set up: no link and no
-// settings (NCD), no address, and WiiConnect24's scheduler never runs.
+// board's sockets (AMMediaboard.cpp), the GDB stub's port, DualShock-over-UDP pads. A game sees a
+// Wii with no connection set up: no link and no settings (NCD), no address, and WiiConnect24's
+// scheduler never runs.
 bool IsOffline();
 void SetOffline(bool offline);  // for the unit tests
 

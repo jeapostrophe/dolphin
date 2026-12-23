@@ -349,7 +349,9 @@ std::optional<IPCReply> NetWDCommandDevice::IOCtlV(const IOCtlVRequest& request)
     u16* results = (u16*)memory.GetPointerForRange(request.io_vectors.at(0).address,
                                                    sizeof(u16) + sizeof(BSSInfo));
     // first u16 indicates number of BSSInfo following
-    results[0] = Common::swap16(1);
+    results[0] = Common::swap16(Common::IsOffline() ? 0 : 1);
+    if (Common::IsOffline())
+      break;
 
     BSSInfo* bss = (BSSInfo*)&results[1];
     memset(bss, 0, sizeof(BSSInfo));

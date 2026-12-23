@@ -23,7 +23,7 @@ void WiiNetConfig::ReadConfig(FS::FileSystem* fs)
 {
   if (Common::IsOffline())
   {
-    // No connection set up, whatever the NAND's file says, which is left as it is
+    // No connection set up, whatever the NAND's file says
     memset(&m_data, 0, sizeof(m_data));
     return;
   }

@@ -373,8 +373,8 @@ void JitArm64::AotCheck()
         if (w.at > byte - 8 && w.at < byte + 8)
           near +=
               fmt::format(" {}{:+}:{}={:x}", w.single ? "single" : "", w.at - byte, w.size, w.data);
-        if (!w.single || w.size != 4 || (w.data & 0x7fffffff) <= 0x7f800000 || byte < w.at ||
-            byte >= w.at + 4)
+        if (!last[byte].write->single || !w.single || w.size != 4 ||
+            (w.data & 0x7fffffff) <= 0x7f800000 || byte < w.at || byte >= w.at + 4)
           continue;
         if (std::ranges::any_of(written, [&](const Written& o) {
               return o.at != w.at && o.at < w.at + w.size && w.at < o.at + o.size;
