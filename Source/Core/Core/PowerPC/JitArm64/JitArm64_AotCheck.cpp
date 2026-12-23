@@ -269,7 +269,7 @@ void JitArm64::AotCheck()
   struct Written
   {
     u8* at;
-    u32 size, before;
+    u32 size, data, before;
     bool single;
   };
   std::vector<Written> written;  // the interpreter's writes to RAM, by host address
@@ -365,14 +365,31 @@ void JitArm64::AotCheck()
         if (of.size == 4)
           break;
       }
+      // A NaN stored over part of another float, or part of it under one: which NaN it was is then
+      // part of that float's value, and of whatever was read back from there
+      std::string near;
+      for (const Written& w : written)
+      {
+        if (w.at > byte - 8 && w.at < byte + 8)
+          near +=
+              fmt::format(" {}{:+}:{}={:x}", w.single ? "single" : "", w.at - byte, w.size, w.data);
+        if (!w.single || w.size != 4 || (w.data & 0x7fffffff) <= 0x7f800000 || byte < w.at ||
+            byte >= w.at + 4)
+          continue;
+        if (std::ranges::any_of(written, [&](const Written& o) {
+              return o.at != w.at && o.at < w.at + w.size && w.at < o.at + o.size;
+            }))
+          return std::string(ODD_FLOAT);
+      }
       const size_t from = at < 4 ? 0 : (at & ~size_t{3}) - 4;
       const auto text = [&](const std::vector<u8>& bytes) {
         return fmt::format("{:02x}", fmt::join(std::span(bytes).subspan(from).first(
                                                    std::min<size_t>(12, bytes.size() - from)),
                                                ""));
       };
-      return fmt::format("memory: byte {} of {} written, from {}: {}, interpreter {}", at,
-                         interp.memory.size(), from, text(image.memory), text(interp.memory));
+      return fmt::format(
+          "memory: byte {} of {} written, from {}: {}, interpreter {}; writes near{}", at,
+          interp.memory.size(), from, text(image.memory), text(interp.memory), near);
     }
     for (u32 i = 0; i < 32; i++)
       if (a->gpr[i] != b->gpr[i])
@@ -525,7 +542,7 @@ void JitArm64::AotCheck()
       written.clear();
       for (const auto& w : accesses.to_ram)
         if (u8* const at = place(w))
-          written.push_back({at, w.size, w.before, w.single});
+          written.push_back({at, w.size, w.data, w.before, w.single});
       // What the image of an earlier trial wrote and nobody has seen, before take() covers it: the
       // interpreter's first write to a place found other than the first contents there
       std::unordered_set<const u8*> seen;
