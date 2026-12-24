@@ -317,6 +317,9 @@ void JitArm64::FallBackToInterpreter(UGeckoInstruction inst)
 
   // We must also update constant propagation
   m_constant_propagation.ClearGPRs(js.op->regsOut);
+  // (lswx and lswi write more registers than the one regsOut has)
+  if (inst.OPCD == 31 && (inst.SUBOP10 == 533 || inst.SUBOP10 == 597))
+    m_constant_propagation.ClearGPRs(BitSet32(0xFFFFFFFF));
 
   if (js.op->opinfo->flags & FL_SET_MSR)
     EmitUpdateMembase();

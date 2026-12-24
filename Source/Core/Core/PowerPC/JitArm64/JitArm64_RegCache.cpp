@@ -827,6 +827,9 @@ bool Arm64FPRCache::IsTopHalfUsed(ARM64Reg reg) const
 void Arm64FPRCache::FlushRegister(size_t preg, FlushMode mode, ARM64Reg tmp_reg)
 {
   OpArg& reg = m_guest_registers[preg];
+  // Not loaded, as after an op the interpreter ran: PowerPCState has it already
+  if (!reg.IsInHostRegister())
+    return;
   const ARM64Reg host_reg = reg.GetReg();
   const bool dirty = !reg.IsInPPCState();
   RegType type = reg.GetFPRType();

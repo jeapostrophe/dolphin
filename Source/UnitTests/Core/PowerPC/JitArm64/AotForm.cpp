@@ -527,6 +527,31 @@ TEST(JitArm64AotForm, RewrittenCodeIsNotEntered)
 
 namespace
 {
+// Ops the interpreter runs in the middle of a block, after compiled ones have held what they write:
+// a float register for the last time, and registers known as constants, of which lswi writes three.
+TEST(JitArm64AotForm, OpsLeftToTheInterpreter)
+{
+  Code c;
+  c.Li(10, DATA + 0x100);
+  c.Op(D(ADDI, 20, 0, 5));
+  c.Label("loop");
+  c.Op(D(LFD, 1, 10, 0));
+  c.Op(X(63, 7, 0, 1, 12));      // frsp f7, f1
+  c.Op(X(63, 7, 0, 1, 12) | 1);  // frsp. f7, f1
+  c.Op(D(ADDI, 15, 0, 1));
+  c.Op(D(ADDI, 16, 0, 2));
+  c.Op(D(ADDIS, 17, 0, 3));
+  c.Op(X(31, 15, 10, 11, 597));  // lswi r15, r10, 11
+  c.Op(D(ADDI, 16, 16, 5));
+  c.Op(X(31, 18, 17, 15, 266));  // add r18, r17, r15
+  c.Op(D(ADDI, 10, 10, 4));
+  c.Op(D(ADDIC_RC, 20, 20, 0xffff));
+  c.To(BNE, "loop");
+  c.Label("end");
+  c.To(B, "end");
+  ExpectAsInterpreted({c.Words(), {}, false, 60, 9});
+}
+
 // A wait skipped at an exit whose block is not installed yet: with time left, that block is looked
 // up, and no slice is ended early for the flags the skip leaves.
 TEST(JitArm64AotForm, ASkippedWaitHasTimeLeft)

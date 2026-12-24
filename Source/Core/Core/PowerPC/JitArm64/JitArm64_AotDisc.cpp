@@ -60,6 +60,7 @@
 #include <fmt/format.h>
 
 #include "Common/Align.h"
+#include "Common/MsgHandler.h"
 #include "Common/StringUtil.h"
 #include "Common/Swap.h"
 #include "Core/HLE/HLE.h"
@@ -686,6 +687,10 @@ void JitArm64::AotEmitDisc()
 {
   const Settings& cfg = GetSettings();
   const auto start = std::chrono::steady_clock::now();
+  // An assertion of the compiler's is a log line where the core runs, and the code goes on wrong
+  Common::SetEnableAlert(true);
+  Common::RegisterMsgAlertHandler(
+      [](const char*, const char* text, bool, Common::MsgType) -> bool { EmitFault(text); });
   GameCode game;
   if (std::string why; !ReadGameCode(cfg.disc, &game, &why))
   {
