@@ -12,6 +12,7 @@
 // - A fused multiply-add's error terms are worked out only where its result is a tie.
 // - The class of a float result is worked out when something reads it ("The float status").
 // - Graphics commands are written without a call of C++ ("The gather pipe").
+// - The cycle count stays in a host register ("The cycle count").
 //
 // The exits (JitArm64::AotWriteLinkedExit). A link's slot (JitArm64_Aot.cpp, "Links") holds null
 // while its block is not installed. An exit with time left goes on to its block where the slot
@@ -167,7 +168,7 @@ void JitArm64::AotWriteLinkedExit(u32 destination, u8* pushed, u32 return_addres
     return;
   const FixupBranch out_of_time = B(CC_LE);
   if (AotSkipWait(destination))
-    CMP(ARM64Reg::W0, 0);  // the flags again: time is left
+    CMP(CYCLES, 0);  // the flags again: time is left
   AotLoadLinkSlot(k);
   const FixupBranch no_block = CBZ(ARM64Reg::X30);
   m_aot->branches.push_back(
@@ -458,6 +459,38 @@ void JitArm64::AotStoreToGatherPipe(u32 flags, ARM64Reg RS, ARM64Reg addr)
   SetJumpTarget(fills);
 }
 
+// The cycle count. Each block takes its cycles from PowerPCState's downcount and tests what is
+// left. While the image's code runs the count is in CYCLES, which C++ leaves as it is, and its
+// place in memory is out of date. So it is stored before any call of C++, which may ask the time,
+// and loaded after it, since a device can end the slice there
+// (CoreTimingManager::ForceExceptionCheck); enter_code loads it, and stores it on the way out
+// (JitAsm.cpp).
+void JitArm64::AotStoreCycles()
+{
+  if (AotDiscForm())
+    STR(IndexType::Unsigned, CYCLES, PPC_REG, PPCSTATE_OFF(downcount));
+}
+
+void JitArm64::AotLoadCycles()
+{
+  if (AotDiscForm())
+    LDR(IndexType::Unsigned, CYCLES, PPC_REG, PPCSTATE_OFF(downcount));
+}
+
+ARM64Reg JitArm64::LoadDowncount(ARM64Reg temp)
+{
+  if (AotDiscForm())
+    return CYCLES;
+  LDR(IndexType::Unsigned, temp, PPC_REG, PPCSTATE_OFF(downcount));
+  return temp;
+}
+
+void JitArm64::StoreDowncount(ARM64Reg count)
+{
+  if (!AotDiscForm())
+    STR(IndexType::Unsigned, count, PPC_REG, PPCSTATE_OFF(downcount));
+}
+
 // The float status. An op's result has its class put in FPSCR's FPRF bits, a compare's outcome in
 // four of the five; and next to nothing reads them but a thread switch, which saves FPSCR. So the
 // blocks leave the result and the outcome beside FPSCR, and what they come to is worked out
@@ -512,7 +545,7 @@ void JitArm64::AotSettleFPRF()
     const BitSet32 gprs = gpr.GetCallerSavedUsed(), fprs = fpr.GetCallerSavedUsed();
     ABI_PushRegisters(gprs);
     m_float_emit.ABI_PushRegisters(fprs, ARM64Reg::X30);
-    ABI_CallFunction(&PowerPC::SettleFPRF, PPC_REG);
+    ARM64XEmitter::ABI_CallFunction(&PowerPC::SettleFPRF, PPC_REG);
     m_float_emit.ABI_PopRegisters(fprs, ARM64Reg::X30);
     ABI_PopRegisters(gprs);
     back = B();

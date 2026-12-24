@@ -194,8 +194,7 @@ void JitArm64::GenerateAsm()
   FixupBranch aot_timing;
   if (m_aot)
   {
-    LDR(IndexType::Unsigned, ARM64Reg::W8, PPC_REG, PPCSTATE_OFF(downcount));
-    CMP(ARM64Reg::W8, 0);
+    CMP(LoadDowncount(ARM64Reg::W8), 0);
     aot_timing = B(CC_LE);
   }
 
@@ -205,6 +204,7 @@ void JitArm64::GenerateAsm()
   if (m_aot)
     SetJumpTarget(aot_timing);
   do_timing = GetCodePtr();
+  AotStoreCycles();
   // Write the current PC out to PPCSTATE
   static_assert(PPCSTATE_OFF(pc) <= 252);
   static_assert(PPCSTATE_OFF(pc) + 4 == PPCSTATE_OFF(npc));
@@ -217,7 +217,8 @@ void JitArm64::GenerateAsm()
   FixupBranch exit = CBNZ(ARM64Reg::W8);
 
   SetJumpTarget(to_start_of_timing_slice);
-  ABI_CallFunction(&CoreTiming::GlobalAdvance);
+  ARM64XEmitter::ABI_CallFunction(&CoreTiming::GlobalAdvance);  // (CYCLES is not set yet)
+  AotLoadCycles();
 
   // When we've just entered the jit we need to update the membase
   // GlobalAdvance also checks exceptions after which we need to
@@ -240,6 +241,7 @@ void JitArm64::GenerateAsm()
 
   dispatcher_exit = GetCodePtr();
   SetJumpTarget(exit);
+  AotStoreCycles();
 
   // Reset the stack pointer, since the BLR optimization may have pushed things onto the stack
   // without popping them.

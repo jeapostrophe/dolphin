@@ -477,7 +477,7 @@ void Arm64GPRCache::GetAllocationOrder()
 
   for (ARM64Reg reg : allocation_order)
   {
-    if (!m_jit->HoldsHostBase(reg))
+    if (!m_jit->HoldsRegister(reg))
       m_host_registers.push_back(HostReg(reg));
   }
 }

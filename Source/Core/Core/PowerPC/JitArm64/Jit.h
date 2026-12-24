@@ -209,12 +209,33 @@ public:
   // are of it alone.
   bool AotDiscForm() const { return m_aot && m_aot->from_disc; }
 
-  // Whether the register cache must leave `reg` alone: it is a HostBase's
-  bool HoldsHostBase(Arm64Gen::ARM64Reg reg) const
+  // Whether the register cache must leave `reg` alone: it is a HostBase's, or the cycle count's
+  bool HoldsRegister(Arm64Gen::ARM64Reg reg) const
   {
-    return AotDiscForm() && std::ranges::any_of(m_host_bases, [reg](const HostBase& b) {
-             return DecodeReg(b.host) == DecodeReg(reg);
-           });
+    return AotDiscForm() &&
+           (DecodeReg(reg) == DecodeReg(CYCLES) ||
+            std::ranges::any_of(m_host_bases, [reg](const HostBase& b) {
+              return DecodeReg(b.host) == DecodeReg(reg);
+            }));
+  }
+
+  // An image from the disc: PowerPCState's downcount, while its code runs (JitArm64_AotForm.cpp,
+  // "The cycle count")
+  static constexpr Arm64Gen::ARM64Reg CYCLES = Arm64Gen::ARM64Reg::W24;
+  // The count: CYCLES, or downcount loaded into `temp`; and `count` put back there
+  Arm64Gen::ARM64Reg LoadDowncount(Arm64Gen::ARM64Reg temp);
+  void StoreDowncount(Arm64Gen::ARM64Reg count);
+  void AotStoreCycles();
+  void AotLoadCycles();
+  // Hides the emitter's: every call of C++ made by this name has the count stored before it and
+  // loaded after it. (A BLR to C++ does not; nor does the emitter's own, for a callee that neither
+  // reads nor changes the count.)
+  template <typename Function, typename... Args>
+  void ABI_CallFunction(Function func, Args... args)
+  {
+    AotStoreCycles();
+    ARM64XEmitter::ABI_CallFunction(func, args...);
+    AotLoadCycles();
   }
 
 protected:

@@ -770,8 +770,8 @@ void JitArm64::AotUnlink(const JitBlock& block)
 // block's words has none.
 //
 // Called with the guest registers flushed, the downcount (positive) in W0 and the guest code left:
-// any register but the JIT's own is free, and the flags. W0 is the downcount still. False where there
-// is no skip.
+// any register but the JIT's own is free, and the flags. W0 is the downcount still (or CYCLES, in an
+// image from the disc). False where there is no skip.
 bool JitArm64::AotSkipWait(u32 destination)
 {
   if (js.op->branchTo != destination || jo.memcheck || m_accurate_cpu_cache_enabled ||
@@ -919,12 +919,13 @@ bool JitArm64::AotSkipWait(u32 destination)
   }
   // The turns after which the downcount is still positive: d -> (d - 1) % cycles + 1. It only
   // falls, so every check inside those turns passed too.
-  SUB(ARM64Reg::W0, ARM64Reg::W0, 1);
+  const ARM64Reg count = AotDiscForm() ? CYCLES : ARM64Reg::W0;
+  SUB(count, count, 1);
   MOVI2R(ARM64Reg::W1, cycles);
-  UDIV(ARM64Reg::W8, ARM64Reg::W0, ARM64Reg::W1);
-  MSUB(ARM64Reg::W0, ARM64Reg::W8, ARM64Reg::W1, ARM64Reg::W0);
-  ADD(ARM64Reg::W0, ARM64Reg::W0, 1);
-  STR(IndexType::Unsigned, ARM64Reg::W0, PPC_REG, PPCSTATE_OFF(downcount));
+  UDIV(ARM64Reg::W8, count, ARM64Reg::W1);
+  MSUB(count, ARM64Reg::W8, ARM64Reg::W1, count);
+  ADD(count, count, 1);
+  StoreDowncount(count);
   for (const FixupBranch& t : turn)
     SetJumpTarget(t);
   m_aot->stats.waits++;

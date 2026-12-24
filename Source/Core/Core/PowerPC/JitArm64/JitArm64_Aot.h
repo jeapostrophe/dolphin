@@ -138,7 +138,7 @@ bool LiveCounts(Counts* counts);
 // too: a core refuses an image whose exits, returns or shared code are not as its own compiler
 // makes them, so a change to those takes a new one.
 constexpr u32 IMAGE_VERSION = 3;
-constexpr u32 DISC_IMAGE_VERSION = 6;
+constexpr u32 DISC_IMAGE_VERSION = 7;
 
 // The routine entry points an image carries, in order (offsets from the image's code start): the
 // named routines (JitArm64::AotRoutines), then the quantized loads and stores, 4 tables of 8

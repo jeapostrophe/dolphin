@@ -27,6 +27,7 @@
 #include "Core/HW/MMIO.h"
 #include "Core/HW/Memmap.h"
 #include "Core/HW/ProcessorInterface.h"
+#include "Core/HW/SystemTimers.h"
 // (before gtest, whose TEST is a function of Dolphin's emitters)
 #include "AotImage.h"
 #include "Core/PowerPC/MMU.h"
@@ -43,6 +44,8 @@ constexpr u32 MAIN = 0x3000;
 constexpr u32 DATA = 0x10000;
 // No device's registers: a read notes how deep the stack is, a write changes DATA's last word
 constexpr u32 MMIO_READ = 0x0C003F04, MMIO_WRITE = 0x0C003F08;
+// and one that reads as the time and, written, ends the timing slice
+constexpr u32 MMIO_TIME = 0x0C003F0C;
 
 constexpr u32 D(u32 op, u32 rd, u32 ra, u32 imm)
 {
@@ -243,6 +246,12 @@ Result RunProgram(const Program& p, bool image)
       MMIO::ComplexWrite<u32>([](Core::System& s, u32, u32 value) {
         s.GetMemory().Write_U32(s.GetMemory().Read_U32(DATA + 0x3fc) * 3 + value, DATA + 0x3fc);
       }));
+  memory.GetMMIOMapping()->Register(MMIO_TIME, MMIO::ComplexRead<u32>([](Core::System& s, u32) {
+                                      return static_cast<u32>(s.GetCoreTiming().GetTicks());
+                                    }),
+                                    MMIO::ComplexWrite<u32>([](Core::System& s, u32, u32) {
+                                      s.GetCoreTiming().ForceExceptionCheck(0);
+                                    }));
   auto& ppc = system.GetPPCState();
   // Two pages that lie together for the guest, LOGICAL and the next, and apart in RAM
   for (u32 i = 0; i < 2; i++)
@@ -325,6 +334,7 @@ Result RunProgram(const Program& p, bool image)
   auto* look = timing.RegisterEvent("look", Look);
   ppc.downcount = 0;
   timing.Advance();
+  system.GetSystemTimers().TimeBaseSet();  // (or the time base is of the test before)
   for (u32 i = 1; i <= p.looks; i++)
     timing.ScheduleEvent(static_cast<s64>(p.every) * i, look, i == p.looks);
   Machine::SetState(CPU::State::Running);
@@ -407,6 +417,46 @@ Code Calls(u32 turns)
   return c;
 }
 }  // namespace
+
+// The time as a device and the time base have it inside a block, a slice a device ends, and the
+// loop of dcbf that takes the cycles of many turns at once.
+TEST(JitArm64AotForm, TheCycleCountIsSeenOutsideTheCode)
+{
+  constexpr u32 MFTB = 0x7c0c42e6, MTCTR = 0x7c0903a6, BDNZ = 0x42000000;
+  Code c;
+  c.Li(3, 0xC0000000 | MMIO_TIME);
+  c.Li(9, LOGICAL + 0x100);
+  c.Op(D(ADDI, 20, 0, 60));
+  c.Label("loop");
+  c.Op(D(LWZ, 4, 3, 0));
+  c.Op(D(ADDI, 5, 5, 1));
+  c.To(B, "next");
+  c.Label("next");
+  c.Op(D(ADDI, 6, 6, 2));
+  c.Op(D(LWZ, 7, 3, 0));
+  c.Op(MFTB | 8 << 21);
+  c.Op(X(31, 10, 10, 7, 266));  // add r10, r10, r7
+  c.Op(D(11, 0, 20, 30));       // cmpwi r20, 30
+  c.To(BNE, "on");
+  c.Op(D(STW, 4, 3, 0));  // ends the slice, once
+  c.Op(D(ADDI, 11, 11, 1));
+  c.Label("on");
+  c.Op(D(ADDI, 12, 0, 40));
+  c.Op(MTCTR | 12 << 21);
+  c.Op(D(ADDI, 13, 9, 0));
+  c.Label("flush");
+  c.Op(X(31, 0, 0, 13, 86));  // dcbf 0, r13
+  c.Op(D(ADDI, 13, 13, 32));
+  c.To(BDNZ, "flush");
+  c.Op(MFTB | 16 << 21);  // long after the last call of C++
+  c.Op(D(LWZ, 14, 3, 0));
+  c.Op(D(ADDIC_RC, 20, 20, 0xffff));
+  c.To(BNE, "loop");
+  c.Label("end");
+  c.To(B, "end");
+  const Result image = ExpectAsInterpreted({c.Words(), {}, true, 900, 23});
+  EXPECT_EQ(image.snapshots.back().gpr[11], 1u);
+}
 
 // A list of blocks to lay first, one of them twice and one that is no block's, moves their code and
 // nothing else.

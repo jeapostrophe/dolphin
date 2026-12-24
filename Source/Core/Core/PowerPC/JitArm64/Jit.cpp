@@ -406,9 +406,9 @@ void JitArm64::Cleanup()
 
 void JitArm64::DoDownCount()
 {
-  LDR(IndexType::Unsigned, ARM64Reg::W0, PPC_REG, PPCSTATE_OFF(downcount));
-  SUBSI2R(ARM64Reg::W0, ARM64Reg::W0, js.downcountAmount, ARM64Reg::W1);
-  STR(IndexType::Unsigned, ARM64Reg::W0, PPC_REG, PPCSTATE_OFF(downcount));
+  const ARM64Reg count = LoadDowncount(ARM64Reg::W0);
+  SUBSI2R(count, count, js.downcountAmount, ARM64Reg::W1);
+  StoreDowncount(count);
 }
 
 void JitArm64::ResetStack(ARM64Reg temp)
