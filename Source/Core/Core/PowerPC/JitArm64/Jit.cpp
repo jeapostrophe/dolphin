@@ -308,7 +308,9 @@ void JitArm64::FallBackToInterpreter(UGeckoInstruction inst)
   if (js.op->opinfo->flags & (FL_READ_FPRF | FL_SET_FPRF))
     AotSettleFPRF();
   Interpreter::Instruction instr = Interpreter::GetInterpreterOp(inst);
+  AotStoreHomes();
   ABI_CallFunction(instr, &m_system.GetInterpreter(), inst.hex);
+  AotLoadHomes();
   ForgetHostBases();  // it may have changed what is mapped where
 
   // If the instruction wrote to any registers which were marked as discarded,
@@ -369,7 +371,9 @@ void JitArm64::HLEFunction(u32 hook_index)
 
   if (AotUnitOffset(js.compilerPC))
     AotUnhandled(js.compilerPC, "an HLE hook");  // the hook is given a constant address
+  AotStoreHomes();
   ABI_CallFunction(&HLE::ExecuteFromJIT, js.compilerPC, hook_index, &m_system);
+  AotLoadHomes();
 }
 
 void JitArm64::DoNothing(UGeckoInstruction inst)

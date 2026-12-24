@@ -209,11 +209,14 @@ public:
   // are of it alone.
   bool AotDiscForm() const { return m_aot && m_aot->from_disc; }
 
-  // Whether the register cache must leave `reg` alone: it is a HostBase's, or the cycle count's
+  // Whether the register cache must leave `reg` alone: it is a HostBase's, the cycle count's or the
+  // home of a guest register
   bool HoldsRegister(Arm64Gen::ARM64Reg reg) const
   {
     return AotDiscForm() &&
            (DecodeReg(reg) == DecodeReg(CYCLES) ||
+            std::ranges::any_of(
+                HOMES, [reg](const Home& h) { return DecodeReg(h.host) == DecodeReg(reg); }) ||
             std::ranges::any_of(m_host_bases, [reg](const HostBase& b) {
               return DecodeReg(b.host) == DecodeReg(reg);
             }));
@@ -222,6 +225,22 @@ public:
   // An image from the disc: PowerPCState's downcount, while its code runs (JitArm64_AotForm.cpp,
   // "The cycle count")
   static constexpr Arm64Gen::ARM64Reg CYCLES = Arm64Gen::ARM64Reg::W24;
+  // And the guest registers that stay in one of the host's all the while ("The registers kept"
+  // there): by their place in PowerPCState, the host register, and whether it is a CR field
+  struct Home
+  {
+    u32 guest;  // a GPR, or a CR field
+    bool is_cr;
+    Arm64Gen::ARM64Reg host;
+  };
+  static constexpr std::array<Home, 5> HOMES{
+      {{0, true, Arm64Gen::ARM64Reg::X23},
+       {0, false, Arm64Gen::ARM64Reg::W22},
+       {3, false, Arm64Gen::ARM64Reg::W21},
+       {4, false, Arm64Gen::ARM64Reg::W20},
+       {5, false, Arm64Gen::ARM64Reg::W19}}};
+  void AotStoreHomes();
+  void AotLoadHomes();
   // The count: CYCLES, or downcount loaded into `temp`; and `count` put back there
   Arm64Gen::ARM64Reg LoadDowncount(Arm64Gen::ARM64Reg temp);
   void StoreDowncount(Arm64Gen::ARM64Reg count);

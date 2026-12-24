@@ -278,6 +278,9 @@ protected:
   virtual void FlushByHost(Arm64Gen::ARM64Reg host_reg,
                            Arm64Gen::ARM64Reg tmp_reg = Arm64Gen::ARM64Reg::INVALID_REG) = 0;
 
+  // Whether the cache has no say over this register (JitArm64::HoldsRegister)
+  bool IsReserved(Arm64Gen::ARM64Reg host_reg) const;
+
   void DiscardRegister(size_t preg);
   virtual void FlushRegister(size_t preg, FlushMode mode, Arm64Gen::ARM64Reg tmp_reg) = 0;
 
@@ -327,6 +330,9 @@ public:
 
   // Returns a guest CR inside of a host register.
   Arm64Gen::ARM64Reg CR(size_t preg) { return BindForRead(GUEST_CR_OFFSET + preg); }
+
+  // Loads a guest GPR as it was last flushed, whatever the cache holds now
+  void LoadFlushed(Arm64Gen::ARM64Reg host_reg, size_t preg);
 
   // Set a register to an immediate. Only valid for guest GPRs.
   void SetImmediate(size_t preg, u32 imm, bool dirty = true)
@@ -433,6 +439,12 @@ private:
   {
     return index >= GUEST_CR_OFFSET && index < GUEST_CR_OFFSET + GUEST_CR_COUNT;
   }
+
+  // The host register a guest register has for as long as an image from the disc runs, which stands
+  // for its place in PowerPCState; INVALID_REG for the others
+  Arm64Gen::ARM64Reg Home(size_t index) const;
+  // That, or a free one
+  Arm64Gen::ARM64Reg GetRegFor(size_t index, size_t bitsize);
 
   Arm64Gen::ARM64Reg BindForRead(size_t index);
   void SetImmediateInternal(size_t index, u32 imm, bool dirty);

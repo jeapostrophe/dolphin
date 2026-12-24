@@ -418,6 +418,84 @@ Code Calls(u32 turns)
 }
 }  // namespace
 
+// The guest registers that stay in the host's, r0, r3 to r5 and CR0: constants left in them where a
+// block ends, on both sides of a branch; ops the interpreter runs that read and write them; and a
+// block that is not as the image has it, which changes them.
+TEST(JitArm64AotForm, TheKeptRegistersAreSeenOutsideTheCode)
+{
+  constexpr u32 CMPWI = 11, LSWI = 597, STSWI = 725;
+  Code c;
+  c.Li(10, LOGICAL + 0x100);
+  c.Li(13, LOGICAL + 0x180);
+  c.Op(D(ADDI, 20, 0, 40));
+  c.Rewrite("target", D(ADDI, 4, 4, 0x100), true);
+  c.Label("loop");
+  c.Op(D(ADDI, 0, 0, 0x1234));
+  c.Op(D(ADDI, 3, 0, 0));
+  c.Op(D(ADDIS, 5, 0, 0x7654));
+  c.Op(D(CMPWI, 0, 20, 20));
+  c.To(BNE, "on");
+  c.Op(D(ADDI, 3, 0, 7));
+  c.Label("on");
+  c.Op(X(31, 11, 5, 0, 266));  // add r11, r5, r0
+  c.Op(D(STW, 3, 10, 0));
+  c.Op(D(STW, 11, 10, 4));
+  c.Op(X(31, 3, 10, 11, LSWI));  // lswi r3, r10, 11: by the interpreter
+  c.Op(X(31, 12, 12, 4, 266));   // add r12, r12, r4
+  c.Op(D(ADDI, 5, 5, 0x55));
+  c.Op(X(31, 3, 13, 12, STSWI));  // stswi r3, r13, 12
+  c.Op(D(ADDI, 4, 20, 3));
+  c.Op(D(CMPWI, 0, 20, 0x7000));
+  c.To(BNE, "target");  // always, and never followed
+  c.Label("back");
+  c.To(0x41810000, "more");  // bgt
+  c.Op(D(ADDI, 14, 14, 1));
+  c.Label("more");
+  c.Op(X(31, 15, 15, 4, 266));
+  c.Op(D(ADDIC_RC, 20, 20, 0xffff));
+  c.To(BNE, "loop");
+  c.Label("end");
+  c.To(B, "end");
+  c.Label("target");
+  c.Op(D(ADDI, 4, 4, 1));
+  c.Op(D(ADDI, 0, 3, 5));
+  c.Op(D(CMPWI, 0, 4, 0x110));
+  c.To(B, "back");
+  const Result image = ExpectAsInterpreted({c.Words(), {}, true, 900, 13});
+  EXPECT_GT(image.interpreted, 30u);
+}
+
+// More guest registers in a block than the host has, those that are kept the longest unused.
+TEST(JitArm64AotForm, ABlockOfEveryRegister)
+{
+  Code c;
+  c.Li(3, DATA + 0x100);
+  c.Op(D(ADDI, 0, 0, 0x77));
+  c.Op(D(ADDI, 4, 0, 0x44));
+  c.Op(D(ADDI, 5, 0, 0x55));
+  c.Op(D(ADDI, 2, 0, 9));
+  c.Label("loop");
+  c.Op(X(31, 1, 3, 4, 266));  // add r1, r3, r4
+  c.Op(X(31, 6, 0, 5, 266));
+  c.Op(D(11, 0, 1, 0));  // cmpwi r1, 0
+  for (u32 r = 7; r < 32; r++)
+    c.Op(X(31, r, r - 1, r - 2 == 5 ? 6 : r - 2, 266));
+  c.Op(D(STW, 31, 3, 0));
+  for (u32 r = 31; r > 7; r--)
+    c.Op(X(31, r - 1, r, r - 1, 266));
+  c.Op(D(STW, 7, 3, 4));
+  c.Op(D(LWZU, 8, 3, 4));
+  c.Op(X(31, 4, 4, 8, 266));
+  c.Op(X(31, 5, 5, 0, 266));
+  c.Op(X(31, 0, 0, 30, 266));
+  c.To(0x41820000, "end");  // beq
+  c.Op(D(ADDIC_RC, 2, 2, 0xffff));
+  c.To(BNE, "loop");
+  c.Label("end");
+  c.To(B, "end");
+  ExpectAsInterpreted({c.Words(), {}, false, 60, 41});
+}
+
 // The time as a device and the time base have it inside a block, a slice a device ends, and the
 // loop of dcbf that takes the cycles of many turns at once.
 TEST(JitArm64AotForm, TheCycleCountIsSeenOutsideTheCode)

@@ -95,8 +95,15 @@ void Arm64RegCache::LockRegister(ARM64Reg host_reg)
   reg->Lock();
 }
 
+bool Arm64RegCache::IsReserved(ARM64Reg host_reg) const
+{
+  return !IsVector(host_reg) && m_jit->HoldsRegister(host_reg);
+}
+
 void Arm64RegCache::UnlockRegister(ARM64Reg host_reg)
 {
+  if (IsReserved(host_reg))  // never locked
+    return;
   auto reg = std::ranges::find(m_host_registers, host_reg, &HostReg::GetReg);
   ASSERT_MSG(DYNA_REC, reg != m_host_registers.end(),
              "Don't try unlocking a register that isn't in the cache. Reg {}",
@@ -114,7 +121,8 @@ void Arm64RegCache::FlushMostStaleRegister()
     const auto& reg = m_guest_registers[i];
     const u32 last_used = reg.GetLastUsed();
 
-    if (last_used > most_stale_amount && reg.IsInHostRegister())
+    // (one at home frees nothing)
+    if (last_used > most_stale_amount && reg.IsInHostRegister() && !IsReserved(reg.GetReg()))
     {
       most_stale_preg = i;
       most_stale_amount = last_used;
@@ -190,12 +198,44 @@ Arm64GPRCache::GuestRegInfo Arm64GPRCache::GetGuestByIndex(size_t index)
   return GetGuestGPR(0);
 }
 
+ARM64Reg Arm64GPRCache::Home(size_t index) const
+{
+  if (!m_jit->AotDiscForm())
+    return ARM64Reg::INVALID_REG;
+  for (const JitArm64::Home& home : JitArm64::HOMES)
+  {
+    if (index == home.guest + (home.is_cr ? GUEST_CR_OFFSET : GUEST_GPR_OFFSET))
+      return home.host;
+  }
+  return ARM64Reg::INVALID_REG;
+}
+
+void Arm64GPRCache::LoadFlushed(ARM64Reg host_reg, size_t preg)
+{
+  if (const ARM64Reg home = Home(GUEST_GPR_OFFSET + preg); home != ARM64Reg::INVALID_REG)
+    m_emit->MOV(host_reg, home);
+  else
+    m_emit->LDR(IndexType::Unsigned, host_reg, PPC_REG, PPCSTATE_OFF_GPR(preg));
+}
+
 void Arm64GPRCache::FlushRegister(size_t index, FlushMode mode, ARM64Reg tmp_reg)
 {
   GuestRegInfo guest_reg = GetGuestByIndex(index);
   OpArg& reg = guest_reg.reg;
   size_t bitsize = guest_reg.bitsize;
   const bool is_gpr = IsIndexGPR(index);
+
+  if (const ARM64Reg home = Home(index); home != ARM64Reg::INVALID_REG)
+  {
+    // Where it is in a register, it is at home
+    if (!reg.IsInHostRegister() && !reg.IsInPPCState() && is_gpr && IsImm(index - GUEST_GPR_OFFSET))
+      m_emit->MOVI2R(home, GetImm(index - GUEST_GPR_OFFSET));
+    if (mode == FlushMode::Full)
+      reg.Flush();
+    else if (mode == FlushMode::Undirty)
+      reg.SetDirty(false);
+    return;
+  }
 
   if (reg.IsInHostRegister())
   {
@@ -267,7 +307,8 @@ void Arm64GPRCache::FlushRegisters(BitSet32 regs, FlushMode mode, ARM64Reg tmp_r
                    reg.IsInHostRegister() || IsImm(i),
                "Attempted to flush discarded register");
 
-    if (i + 1 < int(GUEST_GPR_COUNT) && regs[i + 1])
+    if (i + 1 < int(GUEST_GPR_COUNT) && regs[i + 1] && Home(i) == ARM64Reg::INVALID_REG &&
+        Home(i + 1) == ARM64Reg::INVALID_REG)
     {
       // We've got two guest registers in a row to store
       OpArg& reg1 = m_guest_registers[GUEST_GPR_OFFSET + i];
@@ -352,6 +393,13 @@ void Arm64GPRCache::Flush(FlushMode mode, ARM64Reg tmp_reg,
   FlushCRRegisters(BitSet8(0xFF), mode, tmp_reg, ignore_discarded_registers);
 }
 
+ARM64Reg Arm64GPRCache::GetRegFor(size_t index, size_t bitsize)
+{
+  if (const ARM64Reg home = Home(index); home != ARM64Reg::INVALID_REG)
+    return home;
+  return bitsize != 64 ? GetReg() : EncodeRegTo64(GetReg());
+}
+
 ARM64Reg Arm64GPRCache::BindForRead(size_t index)
 {
   GuestRegInfo guest_reg = GetGuestByIndex(index);
@@ -368,7 +416,7 @@ ARM64Reg Arm64GPRCache::BindForRead(size_t index)
   }
   else if (is_gpr && IsImm(index - GUEST_GPR_OFFSET))
   {
-    ARM64Reg host_reg = bitsize != 64 ? GetReg() : EncodeRegTo64(GetReg());
+    ARM64Reg host_reg = GetRegFor(index, bitsize);
     m_emit->MOVI2R(host_reg, GetImm(index - GUEST_GPR_OFFSET));
     reg.Load(host_reg);
     return host_reg;
@@ -376,10 +424,11 @@ ARM64Reg Arm64GPRCache::BindForRead(size_t index)
   else  // Register isn't loaded at /all/
   {
     ASSERT_MSG(DYNA_REC, reg.IsInPPCState(), "Attempted to read discarded register");
-    ARM64Reg host_reg = bitsize != 64 ? GetReg() : EncodeRegTo64(GetReg());
+    ARM64Reg host_reg = GetRegFor(index, bitsize);
     reg.Load(host_reg);
     reg.SetDirty(false);
-    m_emit->LDR(IndexType::Unsigned, host_reg, PPC_REG, u32(guest_reg.ppc_offset));
+    if (!IsReserved(host_reg))
+      m_emit->LDR(IndexType::Unsigned, host_reg, PPC_REG, u32(guest_reg.ppc_offset));
     return host_reg;
   }
 }
@@ -408,7 +457,7 @@ void Arm64GPRCache::BindForWrite(size_t index, bool will_read, bool will_write)
   {
     if (is_gpr && IsImm(index - GUEST_GPR_OFFSET))
     {
-      const ARM64Reg host_reg = bitsize != 64 ? GetReg() : EncodeRegTo64(GetReg());
+      const ARM64Reg host_reg = GetRegFor(index, bitsize);
       if (will_read || !will_write)
       {
         // TODO: Emitting this instruction when (!will_read && !will_write) would be unnecessary if
@@ -421,10 +470,10 @@ void Arm64GPRCache::BindForWrite(size_t index, bool will_read, bool will_write)
     else
     {
       ASSERT_MSG(DYNA_REC, !will_read || reg.IsInPPCState(), "Attempted to load a discarded value");
-      const ARM64Reg host_reg = bitsize != 64 ? GetReg() : EncodeRegTo64(GetReg());
+      const ARM64Reg host_reg = GetRegFor(index, bitsize);
       reg.Load(host_reg);
       reg.SetDirty(will_write);
-      if (will_read)
+      if (will_read && !IsReserved(host_reg))
         m_emit->LDR(IndexType::Unsigned, host_reg, PPC_REG, u32(guest_reg.ppc_offset));
       return;
     }

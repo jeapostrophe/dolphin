@@ -884,7 +884,7 @@ bool JitArm64::AotSkipWait(u32 destination)
     if (step.value >= 0)
     {
       const ARM64Reg value = value_reg(step.value);
-      LDR(IndexType::Unsigned, ARM64Reg::W1, PPC_REG, PPCSTATE_OFF_GPR(step.inst.RA));
+      gpr.LoadFlushed(ARM64Reg::W1, step.inst.RA);
       ADDI2R(ARM64Reg::W1, ARM64Reg::W1, static_cast<u32>(s32{step.inst.SIMM_16}), ARM64Reg::W8);
       LSR(ARM64Reg::W30, ARM64Reg::W1, PowerPC::BAT_INDEX_SHIFT);
       LDR(ARM64Reg::X30, MEM_REG, ArithOption(ARM64Reg::W30, true));

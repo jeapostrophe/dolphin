@@ -12,7 +12,8 @@
 // - A fused multiply-add's error terms are worked out only where its result is a tie.
 // - The class of a float result is worked out when something reads it ("The float status").
 // - Graphics commands are written without a call of C++ ("The gather pipe").
-// - The cycle count stays in a host register ("The cycle count").
+// - The cycle count and the busiest guest registers stay in host registers ("The cycle count",
+//   "The registers kept").
 //
 // The exits (JitArm64::AotWriteLinkedExit). A link's slot (JitArm64_Aot.cpp, "Links") holds null
 // while its block is not installed. An exit with time left goes on to its block where the slot
@@ -489,6 +490,35 @@ void JitArm64::StoreDowncount(ARM64Reg count)
 {
   if (!AotDiscForm())
     STR(IndexType::Unsigned, count, PPC_REG, PPCSTATE_OFF(downcount));
+}
+
+// The registers kept. The guest registers of HOMES, the busiest of the games that were looked at,
+// are in a host register each while the image's code runs, one that C++ leaves as it is. To the
+// register cache that is the register's place, as PowerPCState is the others'
+// (Arm64GPRCache::Home): nothing is loaded where a block begins or stored where it ends.
+// PowerPCState has them only where something in C++ may look at a guest register: an op the
+// interpreter runs, a hook, a block the image lacks, and the end of a timing slice, where events
+// run and the code may be left.
+void JitArm64::AotStoreHomes()
+{
+  if (!AotDiscForm())
+    return;
+  for (const Home& home : HOMES)
+  {
+    STR(IndexType::Unsigned, home.host, PPC_REG,
+        home.is_cr ? PPCSTATE_OFF_CR(home.guest) : PPCSTATE_OFF_GPR(home.guest));
+  }
+}
+
+void JitArm64::AotLoadHomes()
+{
+  if (!AotDiscForm())
+    return;
+  for (const Home& home : HOMES)
+  {
+    LDR(IndexType::Unsigned, home.host, PPC_REG,
+        home.is_cr ? PPCSTATE_OFF_CR(home.guest) : PPCSTATE_OFF_GPR(home.guest));
+  }
 }
 
 // The float status. An op's result has its class put in FPSCR's FPRF bits, a compare's outcome in
