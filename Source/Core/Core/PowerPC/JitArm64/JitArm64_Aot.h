@@ -62,6 +62,7 @@
 
 #include <array>
 #include <cstdio>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <optional>
@@ -100,6 +101,9 @@ struct Settings
   std::string from;  // DOLPHIN_AOT_FROM; emit: an earlier image's prefix (<from>.code and
                      // <from>.meta), whose blocks and links are the records instead of a log's,
                      // or, with a log, before its; shape: the image whose links seed the run
+  std::string order;       // DOLPHIN_AOT_ORDER; emit from the disc: the blocks to lay first, a key a
+                           // line in hex (JitArm64_AotDisc.cpp, "The order")
+  std::string log_blocks;  // DOLPHIN_AOT_LOG_BLOCKS; interp: where such lines are written
   // DOLPHIN_AOT_CHANGED ("mask:value,..." in hex); emit from an image: an op whose code this
   // build compiles otherwise than the image's did ((word & mask) == value)
   std::vector<std::pair<u32, u32>> changed;
@@ -316,21 +320,32 @@ public:
       : code(routines.begin(), routines.end()), m_shared(shared)
   {
   }
-  void Add(u32 ea, u32 flags, const Compiled& c);
-  // After the last block: the last island, and each branch that reaches its block made direct
-  void Finish();
-  bool Has(u64 key) const { return m_entry_of.contains(key); }
+  void Add(u32 ea, u32 flags, Compiled c);
+  // After the last block: all of them laid out, those of `order` first and as it has them, the
+  // others as they were added; and each branch that reaches its block made direct
+  void Finish(std::span<const u64> order = {});
+  bool Has(u64 key) const { return m_index_of.contains(key); }
 
+  size_t added = 0, added_bytes = 0;
+  // once finished:
   std::vector<u8> code;
-  std::vector<DiscBlock> blocks;  // in their keys' order, once finished
+  std::vector<DiscBlock> blocks;  // in their keys' order
   std::vector<u32> facts;         // each distinct list once: how many, then they
-  size_t shared_bytes = 0, direct = 0, branches = 0;
+  size_t shared_bytes = 0, direct = 0, branches = 0, ordered = 0;
 
 private:
+  struct Unplaced
+  {
+    u32 ea, flags;
+    Compiled compiled;
+  };
+  void Lay(const Unplaced& block);
   void Island();
   void PutWord(size_t at, u32 word);
 
   const std::vector<std::vector<u8>>& m_shared;
+  std::vector<Unplaced> m_unplaced;
+  std::unordered_map<u64, size_t> m_index_of;
   std::map<std::vector<u32>, u32> m_facts_at;
   std::unordered_map<u64, u32> m_entry_of;
   // the calls of the blocks since the last island, and every block's branches, by their places here
@@ -387,6 +402,12 @@ struct State
   std::vector<SharedCall> shared_calls;
   // its branches to blocks
   std::vector<LinkedBranch> branches;
+  // DOLPHIN_AOT_LOG_BLOCKS: how often a window begins and how long it is, in the console's cycles,
+  // and when the last one began
+  static constexpr u64 FRAME = 729'000'000 / 60;
+  u64 block_log_period = 120 * FRAME, block_log_window = 2 * FRAME;
+  std::ofstream block_log;
+  std::optional<u64> block_log_began;
   bool links_short = false;  // an exit had no slot left in the link table
   // the compile's facts, as it asks them; emit answers from its record's (emit_facts)
   std::vector<u32> facts;

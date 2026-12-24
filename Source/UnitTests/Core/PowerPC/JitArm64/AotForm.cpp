@@ -10,6 +10,7 @@
 #include <array>
 #include <bit>
 #include <cstring>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <tuple>
@@ -19,6 +20,7 @@
 
 #include "Common/ChunkFile.h"
 #include "Common/CommonTypes.h"
+#include "Common/FileUtil.h"
 #include "Core/Config/MainSettings.h"
 #include "Core/CoreTiming.h"
 #include "Core/HW/GPFifo.h"
@@ -129,6 +131,9 @@ struct Program
   std::vector<std::pair<u32, u32>> data;  // physical address, word
   bool translated = false;                // data addresses go through the BATs below
   u32 looks = 400, every = 7;
+  std::vector<u32> order;  // the image's first blocks, by address
+  std::string log;         // the file its blocks are listed in as it runs
+  u64 log_period = 0, log_window = 0;
   u32 links_left = 0;  // an image only made: with that many slots of the link table free
 };
 
@@ -148,6 +153,7 @@ struct Result
   u64 installs = 0, interpreted = 0;
   bool links_short = false;
   size_t direct = 0, through_bases = 0;
+  std::vector<u32> laid;  // the image's blocks, by where their code is
   // the dispatcher's lookups and timing slices, in the image's run
   u32 lookups = 0, slices = 0;
   u32 slow_stores = 0;                         // made in C++, in the image's run
@@ -285,7 +291,16 @@ Result RunProgram(const Program& p, bool image)
   if (image)
   {
     EXPECT_EQ(jit.AddBlocks(words, entries), 0u);
-    jit.StartImage({{MAIN, static_cast<u32>(p.words.size()), p.words.data()}});
+    std::vector<u64> order;
+    for (const u32 at : p.order)
+      order.push_back(JitArm64Aot::AotKey(at, ppc.feature_flags));
+    if (!p.log.empty())
+      jit.LogBlocks(p.log, p.log_period, p.log_window);
+    jit.StartImage({{MAIN, static_cast<u32>(p.words.size()), p.words.data()}}, order);
+    std::vector<JitArm64Aot::DiscBlock> blocks = jit.Image().blocks;
+    std::ranges::sort(blocks, {}, &JitArm64Aot::DiscBlock::code);
+    for (const auto& block : blocks)
+      result.laid.push_back(block.ea);
     // Each lookup counted: the routines' own table finds nothing, and what they call counts
     static const std::vector<const void*> NO_BLOCKS(
         JitBaseBlockCache::FAST_BLOCK_MAP_FALLBACK_ELEMENTS);
@@ -392,6 +407,105 @@ Code Calls(u32 turns)
   return c;
 }
 }  // namespace
+
+// A list of blocks to lay first, one of them twice and one that is no block's, moves their code and
+// nothing else.
+TEST(JitArm64AotForm, AnOrderMovesCodeAlone)
+{
+  const Code c = Calls(20);
+  const Result as_added = ExpectAsInterpreted({c.Words(), {}});
+  Program p{c.Words(), {}};
+  p.order = {c.At("G"), 0x100, c.At("F"), c.At("G"), MAIN};
+  const Result image = ExpectAsInterpreted(p);
+  EXPECT_EQ(image.snapshots, as_added.snapshots);
+  EXPECT_EQ(image.direct, as_added.direct);
+  ASSERT_EQ(image.laid.size(), as_added.laid.size());
+  std::vector<u32> rest = as_added.laid;
+  std::erase_if(rest, [&](u32 at) { return std::ranges::count(p.order, at) != 0; });
+  std::vector<u32> want = {c.At("G"), c.At("F"), MAIN};
+  want.insert(want.end(), rest.begin(), rest.end());
+  EXPECT_EQ(image.laid, want);
+}
+
+// A run lists its blocks as they are first reached, without a difference to it.
+TEST(JitArm64AotForm, ARunListsItsBlocks)
+{
+  const std::string dir = File::CreateTempDir();
+  const Code c = Calls(20);
+  Program p{c.Words(), {}};
+  p.log = dir + "/blocks";
+  p.log_period = p.log_window = 1'000'000;
+  const Result image = ExpectAsInterpreted(p);
+  std::ifstream file(p.log);
+  std::string mark;
+  file >> mark;
+  EXPECT_EQ(mark, "-");
+  std::vector<u32> listed;
+  for (u64 key; file >> std::hex >> key;)
+    listed.push_back(static_cast<u32>(key));
+  EXPECT_TRUE(file.eof());
+  // each block that was installed, once, and the one the run began with first
+  EXPECT_EQ(listed.size(), image.installs);
+  ASSERT_GE(listed.size(), 3u);
+  EXPECT_EQ(listed.front(), MAIN);
+  for (const u32 at : listed)
+  {
+    EXPECT_EQ(std::ranges::count(listed, at), 1);
+    EXPECT_EQ(std::ranges::count(image.laid, at), 1);
+  }
+  File::DeleteDirRecursively(dir);
+}
+
+// Every so often the blocks are taken out, and those that run then are listed again: the loop's
+// here, and never those before it.
+TEST(JitArm64AotForm, ARunListsItsBlocksAgain)
+{
+  const std::string dir = File::CreateTempDir();
+  Code c;
+  c.Op(D(ADDI, 3, 0, 0x7000));
+  c.LiAt(20, "other");
+  c.To(B, "loop");
+  c.Label("loop");
+  c.Op(D(ADDI, 5, 5, 3));
+  c.Op(D(11, 0, 3, 0x7001));  // cmpwi
+  c.To(BNE, "other");         // always, and never followed
+  c.Label("back");
+  c.Op(D(ADDIC_RC, 3, 3, 0xffff));
+  c.To(BNE, "loop");
+  c.Label("end");
+  c.To(B, "end");
+  for (u32 k = 0; k < 8; k++)
+    c.Op(0x60000000);  // (so that `other` is in a cache line of its own)
+  c.Label("other");
+  c.Op(D(ADDI, 6, 6, 1));
+  c.Op(X(31, 0, 0, 20, 982));  // icbi of itself: so that a block is installed at every turn
+  c.To(B, "back");
+  Program p{c.Words(), {}};
+  p.log = dir + "/blocks";
+  p.log_period = 5000;
+  p.log_window = 1000;
+  p.looks = 300;
+  p.every = 97;
+  ExpectAsInterpreted(p);
+  std::ifstream file(p.log);
+  std::vector<std::vector<u32>> windows;
+  for (std::string line; file >> line;)
+  {
+    if (line == "-")
+      windows.emplace_back();
+    else
+      windows.back().push_back(static_cast<u32>(std::stoull(line, nullptr, 16)));
+  }
+  ASSERT_GT(windows.size(), 3u);
+  EXPECT_EQ(windows[0].front(), MAIN);
+  for (size_t i = 1; i < windows.size(); i++)
+  {
+    EXPECT_FALSE(windows[i].empty());
+    EXPECT_EQ(std::ranges::count(windows[i], MAIN), 0);
+    EXPECT_EQ(std::ranges::count(windows[i], c.At("loop")), 1);
+  }
+  File::DeleteDirRecursively(dir);
+}
 
 TEST(JitArm64AotForm, CallsReturn)
 {

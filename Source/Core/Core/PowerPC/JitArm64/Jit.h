@@ -389,6 +389,7 @@ protected:
   bool AssumesNoPairedQuantize(u32 ea) const;
   void AotLink(const JitBlock& block);
   void AotLoadLinkSlot(u32 k);
+  void AotLogBlock(u64 key);
   void AotStartUnit();  // before each compile of a block: nothing noted of it yet
   // The key of an exit to `destination` from the code being compiled, and of an installed block.
   u64 AotLinkKey(u32 destination) const;

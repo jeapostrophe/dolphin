@@ -1083,6 +1083,16 @@ void JitArm64::AotInit()
   code_block.m_fpa = &js.fpa;
   InitBLROptimization();
 
+  if (!cfg.log_blocks.empty() && cfg.mode == Mode::Interp)
+  {
+    m_aot->block_log.open(cfg.log_blocks);
+    if (!m_aot->block_log)
+    {
+      fprintf(stderr, "JitArm64 AOT: cannot write %s\n", cfg.log_blocks.c_str());
+      std::exit(2);
+    }
+  }
+
   m_aot->link_table = std::make_unique<const u8*[]>(LINKS_MAX);
   AotRegisterImports();
   SetAotResolver(&m_aot->imports);
@@ -1361,6 +1371,8 @@ bool JitArm64::AotTryInstall(u32 em_address, u64 key, s32 module, u32 base)
     const std::span<const u32> facts = m_aot->disc_facts.subspan(it->facts);
     if (4ULL * facts[0] >= facts.size())
       return false;
+    if (m_aot->block_log.is_open())
+      AotLogBlock(key);
     return AotInstall(em_address, it->code, facts.subspan(1, 4 * static_cast<size_t>(facts[0])),
                       module, base);
   }

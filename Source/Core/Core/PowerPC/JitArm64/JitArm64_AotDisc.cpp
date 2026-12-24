@@ -48,6 +48,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <map>
 #include <optional>
 #include <set>
@@ -63,6 +64,7 @@
 #include "Common/MsgHandler.h"
 #include "Common/StringUtil.h"
 #include "Common/Swap.h"
+#include "Core/CoreTiming.h"
 #include "Core/HLE/HLE.h"
 #include "Core/PowerPC/JitArm64/Jit.h"
 #include "Core/PowerPC/JitArm64/JitArm64_RegCache.h"
@@ -585,8 +587,19 @@ void DiscCode::PutWord(size_t at, u32 word)
   memcpy(&code[at], &word, 4);
 }
 
-void DiscCode::Add(u32 ea, u32 flags, const Compiled& c)
+void DiscCode::Add(u32 ea, u32 flags, Compiled c)
 {
+  // One block a key is what lets a branch be direct
+  if (!m_index_of.emplace(AotKey(ea, flags), m_unplaced.size()).second)
+    EmitFault(fmt::format("two blocks of the key {:x}", AotKey(ea, flags)));
+  added++;
+  added_bytes += c.code.size();
+  m_unplaced.push_back({ea, flags, std::move(c)});
+}
+
+void DiscCode::Lay(const Unplaced& b)
+{
+  const Compiled& c = b.compiled;
   const u32 at = static_cast<u32>(code.size());
   for (SharedCall call : c.calls)
   {
@@ -604,11 +617,8 @@ void DiscCode::Add(u32 ea, u32 flags, const Compiled& c)
     facts.push_back(static_cast<u32>(c.facts.size() / 4));
     facts.insert(facts.end(), c.facts.begin(), c.facts.end());
   }
-  const DiscBlock block{ea, flags, at, it->second};
-  // One block a key is what lets a branch be direct
-  if (!m_entry_of.emplace(block.Key(), at).second)
-    EmitFault(fmt::format("two blocks of the key {:x}", block.Key()));
-  blocks.push_back(block);
+  blocks.push_back({b.ea, b.flags, at, it->second});
+  m_entry_of.emplace(blocks.back().Key(), at);
   code.insert(code.end(), c.code.begin(), c.code.end());
   if (code.size() - m_island_at > ISLAND_EVERY)
     Island();
@@ -637,8 +647,24 @@ void DiscCode::Island()
   m_island_at = code.size();
 }
 
-void DiscCode::Finish()
+void DiscCode::Finish(std::span<const u64> order)
 {
+  std::vector<bool> placed(m_unplaced.size());
+  for (const u64 key : order)
+  {
+    const auto it = m_index_of.find(key);
+    if (it == m_index_of.end() || placed[it->second])
+      continue;
+    placed[it->second] = true;
+    ordered++;
+    Lay(m_unplaced[it->second]);
+  }
+  for (size_t i = 0; i < m_unplaced.size(); i++)
+  {
+    if (!placed[i])
+      Lay(m_unplaced[i]);
+  }
+  m_unplaced = {};
   Island();
   branches = m_branches.size();
   for (const LinkedBranch& branch : m_branches)
@@ -659,6 +685,28 @@ void DiscCode::Finish()
     direct++;
   }
   std::ranges::sort(blocks, {}, &DiscBlock::Key);
+}
+
+// The order. A frame runs some thousands of the hundreds of thousands of blocks, most of them a few
+// times, and what it waits for is their code to come into the caches. So the blocks that recorded
+// play ran are laid together, in the order they ran in (retro-trainer keeps the lists with its
+// tools: its cores/README.md, "The order of an image's blocks"). A list says where a block lies and
+// nothing else: a block it does not name comes after, and a name of no block is passed over.
+//
+// A run with an image writes such a list. Every block_log_period, at the next block to be
+// installed, all are taken out; those installed again within block_log_window are the ones it runs.
+void JitArm64::AotLogBlock(u64 key)
+{
+  const u64 now = m_system.GetCoreTiming().GetTicks();
+  // (a state that is loaded may take the time back)
+  if (!m_aot->block_log_began || now - *m_aot->block_log_began >= m_aot->block_log_period)
+  {
+    m_aot->block_log_began = now;
+    blocks.Clear();
+    m_aot->block_log << "-\n";
+  }
+  if (now - *m_aot->block_log_began < m_aot->block_log_window)
+    m_aot->block_log << fmt::format("{:x}\n", key) << std::flush;
 }
 
 bool JitArm64::AotCompileUnit(u32 ea, Compiled* out)
@@ -699,6 +747,16 @@ void JitArm64::AotEmitDisc()
   }
   for (const ModuleFile& m : game.modules)
     m_aot->modules.push_back(m.Get());
+
+  std::vector<u64> order;
+  if (std::ifstream file; !cfg.order.empty())
+  {
+    file.open(cfg.order);
+    for (u64 key; file >> std::hex >> key;)
+      order.push_back(key);
+    if (order.empty() || !file.eof())
+      EmitFault("no list of blocks in " + cfg.order);
+  }
 
   DiscCode image({m_aot->routines_begin, m_aot->routines_size}, m_aot->shared);
   u32 failed = 0, unresolved = 0, unhandled = 0, differs = 0, holes = 0;
@@ -811,7 +869,7 @@ void JitArm64::AotEmitDisc()
       continue;
     }
     const u32 differs_before = differs;
-    const size_t blocks_before = image.blocks.size(), code_before = image.code.size();
+    const size_t blocks_before = image.added, code_before = image.added_bytes;
     std::vector<u32> linked;
     for (u32 offset = m.text; m.Holds(offset); offset += 4)
     {
@@ -868,8 +926,8 @@ void JitArm64::AotEmitDisc()
         stderr,
         "JitArm64 AOT emit: module %u, %s: %zu blocks, %zu bytes of code, %u from a gap, %u words "
         "of padding in none; %u not the same for two bases\n",
-        n, game.modules[n].name.c_str(), image.blocks.size() - blocks_before,
-        image.code.size() - code_before, gaps, padding, differs - differs_before);
+        n, game.modules[n].name.c_str(), image.added - blocks_before,
+        image.added_bytes - code_before, gaps, padding, differs - differs_before);
   }
 
   // The executable; then, with translation off, the vectors and whatever of it returns by an rfi
@@ -889,7 +947,7 @@ void JitArm64::AotEmitDisc()
       image.Add(at, flags, block);
       return &block;
     };
-    const size_t blocks_before = image.blocks.size();
+    const size_t blocks_before = image.added;
     if (!low)
     {
       std::vector<Text> text;
@@ -900,7 +958,7 @@ void JitArm64::AotEmitDisc()
           stderr,
           "JitArm64 AOT emit: the executable: %zu blocks, %u from a gap, %u words of padding in "
           "none\n",
-          image.blocks.size() - blocks_before, gaps, padding);
+          image.added - blocks_before, gaps, padding);
       continue;
     }
     // no gaps to fill here: the executable's words are covered above
@@ -915,13 +973,18 @@ void JitArm64::AotEmitDisc()
         block_at(at, &low_roots);
     }
     fprintf(stderr, "JitArm64 AOT emit: with translation off: %zu blocks\n",
-            image.blocks.size() - blocks_before);
+            image.added - blocks_before);
   }
   m_mmu.SetAotFetchOverride(nullptr);
   HLE::SetAotHookOverride(nullptr);
   m_ppc_state.feature_flags = static_cast<CPUEmuFeatureFlags>(saved_ff);
 
-  image.Finish();
+  image.Finish(order);
+  if (!cfg.order.empty())
+  {
+    fprintf(stderr, "JitArm64 AOT emit: %zu blocks laid first, of the %zu %s names\n",
+            image.ordered, order.size(), cfg.order.c_str());
+  }
 
   // Closed: every link's target is a block, but for what is no code of the game's
   u32 nowhere = 0;

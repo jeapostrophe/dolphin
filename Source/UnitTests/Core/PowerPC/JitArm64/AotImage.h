@@ -126,11 +126,12 @@ public:
     return unhandled;
   }
 
-  // From here this JIT runs the image, whose fixed code is `code`.
-  void StartImage(std::vector<JitArm64Aot::FixedCode> code)
+  // From here this JIT runs the image, whose fixed code is `code` and whose first blocks are
+  // those of `order`.
+  void StartImage(std::vector<JitArm64Aot::FixedCode> code, const std::vector<u64>& order = {})
   {
     using namespace JitArm64Aot;
-    m_image->Finish();
+    m_image->Finish(order);
     std::array<u32, R_COUNT> entries;
     for (u32 i = 0; i < R_COUNT; i++)
       entries[i] = static_cast<u32>(m_aot->routines[i] - m_aot->routines_begin);
@@ -152,6 +153,13 @@ public:
     AotBindRoutines(m_aot->image_code, entries.data());
     m_aot->mode = Mode::Interp;
     AotStartInterpreter();
+  }
+
+  void LogBlocks(const std::string& path, u64 period, u64 window)
+  {
+    m_aot->block_log.open(path);
+    m_aot->block_log_period = period;
+    m_aot->block_log_window = window;
   }
 
   // The link table filled but for `left` slots, before any block

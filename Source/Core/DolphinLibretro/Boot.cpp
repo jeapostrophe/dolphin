@@ -71,6 +71,8 @@ static void ConfigureAot(const std::string& disc)
     settings.core_uuid = env("DOLPHIN_AOT_CORE_UUID");
     settings.corrupt = static_cast<u32>(strtoul(env("DOLPHIN_AOT_CORRUPT").c_str(), nullptr, 16));
     settings.from = env("DOLPHIN_AOT_FROM");
+    settings.order = env("DOLPHIN_AOT_ORDER");
+    settings.log_blocks = env("DOLPHIN_AOT_LOG_BLOCKS");
     settings.disc = disc;
     const std::string changed = env("DOLPHIN_AOT_CHANGED");
     for (size_t at = 0; at < changed.size();)
