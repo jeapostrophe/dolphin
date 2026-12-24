@@ -2066,6 +2066,19 @@ void MMU::DBATUpdated()
 
   // IsOptimizable*Address and dcbz depends on the BAT mapping, so we need a flush here.
   m_system.GetJitInterface().ClearSafe();
+  UpdateGatherPipeAddress();
+}
+
+void MMU::UpdateGatherPipeAddress()
+{
+  constexpr u32 UNCACHED = 0xC0000000 | GPFifo::GATHER_PIPE_PHYSICAL_ADDRESS;
+  u32 address = UNCACHED;
+  bool wi = false;
+  // A store that something watches is made in C++
+  const bool there = !m_aot_accesses && !m_power_pc.GetMemChecks().HasAny() &&
+                     TranslateBatAddress(m_dbat_table, &address, &wi) &&
+                     address == GPFifo::GATHER_PIPE_PHYSICAL_ADDRESS;
+  m_ppc_state.aot_gather_pipe_address = there ? UNCACHED : 0;
 }
 
 void MMU::IBATUpdated()

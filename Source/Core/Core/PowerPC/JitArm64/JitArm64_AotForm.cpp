@@ -11,6 +11,7 @@
 // - Page lookups are shared ("Page lookups", below).
 // - A fused multiply-add's error terms are worked out only where its result is a tie.
 // - The class of a float result is worked out when something reads it ("The float status").
+// - Graphics commands are written without a call of C++ ("The gather pipe").
 //
 // The exits (JitArm64::AotWriteLinkedExit). A link's slot (JitArm64_Aot.cpp, "Links") holds null
 // while its block is not installed. An exit with time left goes on to its block where the slot
@@ -51,6 +52,7 @@
 
 #include "Common/CommonTypes.h"
 #include "Common/ScopeGuard.h"
+#include "Core/HW/GPFifo.h"
 #include "Core/PowerPC/Gekko.h"
 #include "Core/PowerPC/JitArm64/Jit.h"
 #include "Core/PowerPC/JitArm64/JitArm64_RegCache.h"
@@ -412,6 +414,48 @@ void JitArm64::AccessThroughBase(const HostBase& base, u32 flags, ARM64Reg RS, s
   }
   if (!store)
     ByteswapAfterLoad(this, &m_float_emit, value, value, flags, true, false);
+}
+
+// The gather pipe. Most of what a frame does off plain RAM is a store of graphics commands to it.
+// In C++ (GPFifoManager::Write32 and the like) such a store is added to the pipe's bytes, and at 32
+// of them sent on. What is added here leaves fewer than 32, so nothing else happens; the store that
+// fills the pipe, or one whose address is not exactly the pipe's, is made in C++.
+void JitArm64::AotStoreToGatherPipe(u32 flags, ARM64Reg RS, ARM64Reg addr)
+{
+  // (the address noted is one for translation on)
+  if (!(m_ppc_state.feature_flags & FEATURE_FLAG_MSR_DR))
+    return;
+  const s32 size = static_cast<s32>(BackPatchInfo::GetFlagSize(flags)), bytes = size / 8;
+  constexpr s32 PIPE = static_cast<s32>(GPFifo::GATHER_PIPE_SIZE);
+  static_assert(PPCSTATE_OFF(gather_pipe_ptr) + 8 == PPCSTATE_OFF(gather_pipe_base_ptr));
+
+  LDR(IndexType::Unsigned, ARM64Reg::W0, PPC_REG, PPCSTATE_OFF(aot_gather_pipe_address));
+  CMP(ARM64Reg::W0, EncodeRegTo32(addr));
+  const FixupBranch elsewhere = B(CC_NEQ);
+  LDP(IndexType::Signed, ARM64Reg::X0, ARM64Reg::X1, PPC_REG, PPCSTATE_OFF(gather_pipe_ptr));
+  SUB(ARM64Reg::X1, ARM64Reg::X0, ARM64Reg::X1);
+  CMP(ARM64Reg::X1, PIPE - bytes);
+  const FixupBranch fills = B(CC_HS);
+  if (flags & BackPatchInfo::FLAG_FLOAT)
+  {
+    const ARM64Reg value =
+        ByteswapBeforeStore(this, &m_float_emit, ARM64Reg::D0, EncodeRegToDouble(RS), flags, true);
+    m_float_emit.STR(size, IndexType::Post, value, ARM64Reg::X0, bytes);
+  }
+  else
+  {
+    const ARM64Reg value = ByteswapBeforeStore(this, &m_float_emit, ARM64Reg::W1, RS, flags, true);
+    if (size == 32)
+      STR(IndexType::Post, value, ARM64Reg::X0, bytes);
+    else if (size == 16)
+      STRH(IndexType::Post, value, ARM64Reg::X0, bytes);
+    else
+      STRB(IndexType::Post, value, ARM64Reg::X0, bytes);
+  }
+  STR(IndexType::Unsigned, ARM64Reg::X0, PPC_REG, PPCSTATE_OFF(gather_pipe_ptr));
+  RET(ARM64Reg::X30);
+  SetJumpTarget(elsewhere);
+  SetJumpTarget(fills);
 }
 
 // The float status. An op's result has its class put in FPSCR's FPRF bits, a compare's outcome in

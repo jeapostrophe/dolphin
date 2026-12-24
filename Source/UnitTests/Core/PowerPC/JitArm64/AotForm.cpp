@@ -21,13 +21,16 @@
 #include "Common/CommonTypes.h"
 #include "Core/Config/MainSettings.h"
 #include "Core/CoreTiming.h"
+#include "Core/HW/GPFifo.h"
 #include "Core/HW/MMIO.h"
 #include "Core/HW/Memmap.h"
+#include "Core/HW/ProcessorInterface.h"
 // (before gtest, whose TEST is a function of Dolphin's emitters)
 #include "AotImage.h"
 #include "Core/PowerPC/MMU.h"
 #include "Core/PowerPC/PowerPC.h"
 #include "Core/System.h"
+#include "VideoCommon/Fifo.h"
 
 #include <fmt/format.h>
 #include <gtest/gtest.h>
@@ -36,7 +39,8 @@ namespace
 {
 constexpr u32 MAIN = 0x3000;
 constexpr u32 DATA = 0x10000;
-constexpr u32 MMIO_READ = 0x0C003F04;  // no device's register
+// No device's registers: a read notes how deep the stack is, a write changes DATA's last word
+constexpr u32 MMIO_READ = 0x0C003F04, MMIO_WRITE = 0x0C003F08;
 
 constexpr u32 D(u32 op, u32 rd, u32 ra, u32 imm)
 {
@@ -134,6 +138,7 @@ struct Snapshot
   std::array<u32, 32> gpr;
   std::array<u64, 64> ps;
   std::vector<u8> data;
+  std::vector<u8> pipe;  // the gather pipe's bytes, and where the next 32 of them go
   bool operator==(const Snapshot&) const = default;
 };
 
@@ -145,15 +150,18 @@ struct Result
   size_t direct = 0, through_bases = 0;
   // the dispatcher's lookups and timing slices, in the image's run
   u32 lookups = 0, slices = 0;
+  u32 slow_stores = 0;                         // made in C++, in the image's run
   size_t deep_at_read = 0, deep_at_slice = 0;  // the most stack below enter_code's, in bytes
 };
 
 // DATA's pages by both: see Boot
 constexpr std::array<u32, 2> PAGES = {0x40000, 0x80000};
 constexpr u32 PAGE = 0x20000, LOGICAL = 0x80000000;
+// The gather pipe, for the guest, and the RAM it fills
+constexpr u32 PIPE = 0xCC008000, PIPE_TO = 0x20000, PIPE_SIZE = 0x400;
 
 std::vector<Snapshot> s_snapshots;
-u32 s_lookups, s_slices;
+u32 s_lookups, s_slices, s_slow_stores;
 size_t s_deep_at_read, s_deep_at_slice;
 
 void Look(Core::System& system, u64 last, s64)
@@ -166,7 +174,7 @@ void Look(Core::System& system, u64 last, s64)
   const u32 fpscr = ppc.fpscr.Hex & ~0x800u;
   ppc.fpscr.Hex = before;
   std::tie(ppc.aot_fprf_kind, ppc.aot_fprf_compare) = left;
-  Snapshot s{ppc.pc, ppc.spr[SPR_LR], ppc.spr[SPR_CTR], ppc.cr.Get(), ppc.xer_ca, fpscr, {}, {},
+  Snapshot s{ppc.pc, ppc.spr[SPR_LR], ppc.spr[SPR_CTR], ppc.cr.Get(), ppc.xer_ca, fpscr, {}, {}, {},
              {}};
   std::copy_n(ppc.gpr, 32, s.gpr.begin());
   for (u32 i = 0; i < 64; i++)
@@ -176,6 +184,10 @@ void Look(Core::System& system, u64 last, s64)
   // the end of the one page and the start of the other, and what lies past the first in RAM
   s.data.insert(s.data.end(), ram + PAGES[0] + PAGE - 0x100, ram + PAGES[0] + PAGE + 0x100);
   s.data.insert(s.data.end(), ram + PAGES[1] - 0x100, ram + PAGES[1] + 0x100);
+  s.pipe.assign(ppc.gather_pipe_base_ptr, ppc.gather_pipe_ptr);
+  const u32 to = system.GetProcessorInterface().m_fifo_cpu_write_pointer;
+  s.pipe.push_back(static_cast<u8>(to - PIPE_TO >> 5));
+  s.data.insert(s.data.end(), ram + PIPE_TO, ram + PIPE_TO + PIPE_SIZE);
   s_snapshots.push_back(std::move(s));
   if (last)
     Machine::SetState(CPU::State::Stepping);
@@ -201,6 +213,13 @@ void CountedAdvance()
   CoreTiming::GlobalAdvance();
 }
 
+template <typename T>
+void CountedStore(PowerPC::MMU& mmu, Common::MakeAtLeastU32<T> value, u32 address)
+{
+  s_slow_stores++;
+  PowerPC::WriteFromJit<T>(mmu, value, address);
+}
+
 Result RunProgram(const Program& p, bool image)
 {
   Machine machine;
@@ -213,6 +232,11 @@ Result RunProgram(const Program& p, bool image)
                                       return 1u;
                                     }),
                                     MMIO::InvalidWrite<u32>());
+  memory.GetMMIOMapping()->Register(
+      MMIO_WRITE, MMIO::InvalidRead<u32>(),
+      MMIO::ComplexWrite<u32>([](Core::System& s, u32, u32 value) {
+        s.GetMemory().Write_U32(s.GetMemory().Read_U32(DATA + 0x3fc) * 3 + value, DATA + 0x3fc);
+      }));
   auto& ppc = system.GetPPCState();
   // Two pages that lie together for the guest, LOGICAL and the next, and apart in RAM
   for (u32 i = 0; i < 2; i++)
@@ -224,6 +248,11 @@ Result RunProgram(const Program& p, bool image)
   ppc.spr[SPR_DBAT2U] = 0xC0001FFF;
   ppc.spr[SPR_DBAT2L] = 0x2A;
   system.GetMMU().DBATUpdated();
+  system.GetGPFifo().Init();
+  system.GetFifo().Prepare();
+  auto& pi = system.GetProcessorInterface();
+  pi.m_fifo_cpu_base = pi.m_fifo_cpu_write_pointer = PIPE_TO;
+  pi.m_fifo_cpu_end = PIPE_TO + PIPE_SIZE - GPFifo::GATHER_PIPE_SIZE;
   HID2(ppc).PSE = 1;
   HID2(ppc).LSQE = 1;
   ppc.msr.Hex = 0;
@@ -263,13 +292,20 @@ Result RunProgram(const Program& p, bool image)
     jit.ReplaceImport("fast_block_map_fallback", NO_BLOCKS.data());
     jit.ReplaceImport("JitBase::Dispatch", reinterpret_cast<const void*>(&CountedDispatch));
     jit.ReplaceImport("CoreTiming::GlobalAdvance", reinterpret_cast<const void*>(&CountedAdvance));
+    const auto count_stores = [&jit]<typename T>(std::type_identity<T>, const char* name) {
+      jit.ReplaceImport(name, reinterpret_cast<const void*>(&CountedStore<T>));
+    };
+    count_stores(std::type_identity<u8>{}, "PowerPC::WriteFromJit<u8>");
+    count_stores(std::type_identity<u16>{}, "PowerPC::WriteFromJit<u16>");
+    count_stores(std::type_identity<u32>{}, "PowerPC::WriteFromJit<u32>");
+    count_stores(std::type_identity<u64>{}, "PowerPC::WriteFromJit<u64>");
     result.direct = jit.Image().direct;
     result.through_bases = jit.Aot().stats.through_bases;
   }
 
   ppc.pc = ppc.npc = MAIN;
   s_snapshots.clear();
-  s_lookups = s_slices = 0;
+  s_lookups = s_slices = s_slow_stores = 0;
   s_deep_at_read = s_deep_at_slice = 0;
   auto* look = timing.RegisterEvent("look", Look);
   ppc.downcount = 0;
@@ -288,6 +324,7 @@ Result RunProgram(const Program& p, bool image)
   result.interpreted = jit.Aot().stats.interp_blocks;
   result.lookups = s_lookups;
   result.slices = s_slices;
+  result.slow_stores = s_slow_stores;
   result.deep_at_read = s_deep_at_read;
   result.deep_at_slice = s_deep_at_slice;
 
@@ -321,6 +358,9 @@ Result ExpectAsInterpreted(const Program& p)
         what += fmt::format("; memory at +{:x}", at);
         break;
       }
+    if (a.pipe != b.pipe)
+      what += fmt::format("; {} bytes in the gather pipe, {}, or not the same", a.pipe.size() - 1,
+                          b.pipe.size() - 1);
     ADD_FAILURE() << what;
     break;
   }
@@ -707,6 +747,89 @@ TEST(JitArm64AotForm, TheFloatStatusIsLeftToNobodyElse)
   EXPECT_EQ(ppc.fpscr.Hex, 0x14004u);
   PowerPC::SettleFPRF(ppc);
   EXPECT_EQ(ppc.fpscr.Hex, 0x14004u);
+}
+
+// Stores of every width to the gather pipe, in an order that fills it at each of its places, and
+// at addresses that are the pipe's too but not its first.
+TEST(JitArm64AotForm, StoresToTheGatherPipe)
+{
+  constexpr u32 TURNS = 40, STORES = 18;
+  Code c;
+  c.Li(3, PIPE);
+  c.Li(4, 0x01234567);
+  c.Li(9, LOGICAL + 0x100);
+  c.Li(10, 0xC0000000 | MMIO_WRITE);
+  c.Op(D(LFD, 1, 9, 0));
+  c.Op(D(LFS, 2, 9, 8));
+  c.Op(PSQ(PSQ_L, 3, 9, 16));
+  c.Op(D(ADDI, 20, 0, TURNS));
+  c.Label("loop");
+  c.Op(D(STB, 4, 3, 0));
+  c.Op(D(STW, 4, 3, 0));
+  c.Op(D(STH, 4, 3, 0));
+  c.Op(D(STFS, 2, 3, 0));
+  c.Op(D(STFD, 1, 3, 0));
+  c.Op(PSQ(PSQ_ST, 3, 3, 0));
+  c.Op(D(ADDI, 4, 4, 0x1111));
+  c.Op(D(STW, 4, 3, 0));
+  c.Op(D(STW, 4, 3, 4));
+  c.Op(D(STH, 4, 3, 0x20));
+  c.Op(X(31, 4, 0, 3, 662));  // stwbrx r4, 0, r3
+  c.Op(D(STFS, 2, 3, 0));
+  c.Op(D(STFS, 2, 3, 0));
+  c.Op(D(STW, 20, 3, 0));
+  c.Op(D(STFD, 1, 3, 0));
+  c.Op(D(STB, 20, 3, 0));
+  c.Op(D(STW, 4, 9, 0x40));
+  c.Op(D(STW, 4, 10, 0));  // to another device
+  c.Op(D(STH, 20, 3, 0));
+  c.Op(D(STB, 4, 3, 0));  // (a turn's bytes are 65, so that each store meets every fill)
+  c.Op(D(ADDIC_RC, 20, 20, 0xffff));
+  c.To(BNE, "loop");
+  c.Label("end");
+  c.To(B, "end");
+  const Result image = ExpectAsInterpreted({c.Words(),
+                                            {{PAGES[0] + 0x100, 0x3ff12345},
+                                             {PAGES[0] + 0x104, 0x6789abcd},
+                                             {PAGES[0] + 0x108, 0x40490fdb},
+                                             {PAGES[0] + 0x110, 0xc1200000},
+                                             {PAGES[0] + 0x114, 0x3e99999a}},
+                                            true,
+                                            1200,
+                                            3});
+  // Of a turn's 18, two or three fill the pipe, and three are not to its first address
+  EXPECT_GT(image.slow_stores, 3 * TURNS);
+  EXPECT_LT(image.slow_stores, TURNS * STORES * 2 / 5);
+}
+
+// The pipe's address given to RAM, and back, between two stores.
+TEST(JitArm64AotForm, TheGatherPipeMovesWithTheMapping)
+{
+  constexpr u32 MTDBAT2L = 0x7c0003a6 | (SPR_DBAT2L & 31) << 16 | (SPR_DBAT2L >> 5) << 11;
+  constexpr u32 MTDBAT2U = 0x7c0003a6 | (SPR_DBAT2U & 31) << 16 | (SPR_DBAT2U >> 5) << 11;
+  Code c;
+  c.Op(D(ADDI, 20, 0, 9));
+  c.Li(3, PIPE);
+  c.Li(16, 0xCC000003);  // 128 KB, of RAM's mirror past its end: not plain RAM
+  c.Li(17, 0x04000002);
+  c.Li(18, 0xC0001FFF);
+  c.Li(19, 0x2A);
+  c.Label("loop");
+  c.Op(D(STW, 20, 3, 0));
+  c.Op(MTDBAT2U | 16 << 21);
+  c.Op(MTDBAT2L | 17 << 21);
+  c.Op(D(STW, 20, 3, 0));
+  c.Op(D(LWZ, 6, 3, 0));
+  c.Op(MTDBAT2U | 18 << 21);
+  c.Op(MTDBAT2L | 19 << 21);
+  c.Op(D(STW, 6, 3, 0));
+  c.Op(X(31, 8, 8, 6, 266));  // add r8, r8, r6
+  c.Op(D(ADDIC_RC, 20, 20, 0xffff));
+  c.To(BNE, "loop");
+  c.Label("end");
+  c.To(B, "end");
+  const Result image = ExpectAsInterpreted({c.Words(), {}, true, 200, 11});
+  EXPECT_EQ(image.snapshots.back().gpr[8], 45u);
 }
 
 // A wait skipped at an exit whose block is not installed yet: with time left, that block is looked

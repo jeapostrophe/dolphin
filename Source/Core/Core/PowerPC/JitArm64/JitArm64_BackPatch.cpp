@@ -224,6 +224,9 @@ void JitArm64::EmitBackpatchRoutine(u32 flags, MemAccessMode mode, ARM64Reg RS, 
     if (flags & BackPatchInfo::FLAG_LOAD)
       gprs_to_push_early[0] = true;
 
+    if (share_slow_access && (flags & BackPatchInfo::FLAG_STORE))
+      AotStoreToGatherPipe(flags, RS, addr);
+
     // If we're already pushing one register in the first PushRegisters call, we can push a
     // second one for free. Let's do so, since it might save one instruction in the second
     // PushRegisters call. (Do not do this for caller-saved registers which may be in the register

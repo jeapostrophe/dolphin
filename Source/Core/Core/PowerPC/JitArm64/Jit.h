@@ -515,6 +515,9 @@ protected:
   // page's host address is in X30, and its place in the page in X0
   void EmitHostBase(const HostBase& base, s32 offset);
   void AccessThroughBase(const HostBase& base, u32 flags, Arm64Gen::ARM64Reg RS, s32 offset);
+  // In a store's shared slow path: a store to the gather pipe that does not fill it is made here, and
+  // returns; any other goes on
+  void AotStoreToGatherPipe(u32 flags, Arm64Gen::ARM64Reg RS, Arm64Gen::ARM64Reg addr);
   // The float status (JitArm64_AotForm.cpp, "The float status"): leaves `reg`, and has an op look
   void AotLeaveFPRF(bool single, Arm64Gen::ARM64Reg reg, bool upper);
   void AotSettleFPRF();

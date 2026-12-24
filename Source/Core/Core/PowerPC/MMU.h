@@ -257,7 +257,13 @@ public:
     if (m_aot_accesses) [[unlikely]]
       m_aot_accesses->storing_singles = singles;
   }
-  void SetAotAccesses(AotAccesses* accesses) { m_aot_accesses = accesses; }
+  void SetAotAccesses(AotAccesses* accesses)
+  {
+    m_aot_accesses = accesses;
+    UpdateGatherPipeAddress();
+  }
+  // PowerPCState::aot_gather_pipe_address, for data translation on
+  void UpdateGatherPipeAddress();
 
   template <std::unsigned_integral T>
   T Read(const u32 address);

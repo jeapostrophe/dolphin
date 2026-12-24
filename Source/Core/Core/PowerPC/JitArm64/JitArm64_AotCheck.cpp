@@ -216,6 +216,10 @@ void JitArm64::AotCheck()
     top = std::max(top, c.address + 4 * c.nwords);
   }
 
+  // (before the state is copied: every store to a device is made in C++ then, which notes it)
+  PowerPC::MMU::AotAccesses accesses;
+  m_mmu.SetAotAccesses(&accesses);
+
   // What every trial starts from: the machine as it booted, with what a running game has set
   auto& ppc = m_ppc_state;
   HID0(ppc).ICE = 0;  // each fetch is of memory, which this rewrites
@@ -264,8 +268,6 @@ void JitArm64::AotCheck()
     m_system.GetJitInterface().UpdateMembase();
   };
 
-  PowerPC::MMU::AotAccesses accesses;
-  m_mmu.SetAotAccesses(&accesses);
   struct Written
   {
     u8* at;

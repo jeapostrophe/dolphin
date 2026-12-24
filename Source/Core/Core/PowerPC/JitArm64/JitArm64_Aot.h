@@ -34,8 +34,8 @@
 //   block installed where the JIT would have compiled it once its words and facts are checked; a
 //   miss stops;
 // - interp: load, with a miss run by the Cached Interpreter, charged as the JIT charges and
-//   leaving the guest state the image's code would (JitTiming.h; the gather pipe written through
-//   MMIO by both, the form keeping that optimization off), so a run's results do not depend on
+//   leaving the guest state the image's code would (JitTiming.h; the gather pipe written as
+//   MMIO by both, or by an image from the disc to the same end), so a run's results do not depend on
 //   which blocks its image holds: the interpreter's blocks invalidated with JitArm64's and their
 //   cache lines set in the block bitset compiled dcbx tests (JitCache.h, SetShadowCache), FPSCR's
 //   exception, FR and FI bits untouched by a float op the
@@ -55,7 +55,7 @@
 // (MMU::SetAotForm); a loop of two blocks that only waits has its whole turns skipped ("Waits"). A
 // block's code is a function of its words, its feature flags, the HLE hooks at its ops and its
 // facts ("Facts") alone (sections of JitArm64_Aot.cpp). The blocks of an image from the disc have a
-// form of their own beyond that, far code and predicted returns among it:
+// form of their own beyond that, far code, predicted returns and stores to the gather pipe among it:
 // JitArm64_AotForm.cpp.
 
 #pragma once

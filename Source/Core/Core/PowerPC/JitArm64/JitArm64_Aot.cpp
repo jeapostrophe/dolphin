@@ -400,7 +400,8 @@ static u64 LayoutHash()
   AOT_MEMBER(fpscr) AOT_MEMBER(feature_flags) AOT_MEMBER(Exceptions) AOT_MEMBER(downcount)
   AOT_MEMBER(xer_ca) AOT_MEMBER(xer_so_ov) AOT_MEMBER(xer_stringctrl) AOT_MEMBER(reserve_address)
   AOT_MEMBER(reserve) AOT_MEMBER(pagetable_update_pending) AOT_MEMBER(m_enable_dcache)
-  AOT_MEMBER(sr) AOT_MEMBER(spr) AOT_MEMBER(mem_ptr) AOT_MEMBER(aot_fprf_result) AOT_MEMBER(aot_fprf_kind) AOT_MEMBER(aot_fprf_compare)
+  AOT_MEMBER(sr) AOT_MEMBER(spr) AOT_MEMBER(mem_ptr) AOT_MEMBER(aot_gather_pipe_address)
+  AOT_MEMBER(aot_fprf_result) AOT_MEMBER(aot_fprf_kind) AOT_MEMBER(aot_fprf_compare)
   // clang-format on
 #undef AOT_MEMBER
       // the import slots and the modules' bases after them
@@ -1070,7 +1071,7 @@ void JitArm64::AotInit()
     AllocCodeRegions(cfg.mode == Mode::Shape);
 
   // Off, as MMU::SetAotForm says: a gather pipe store takes the MMIO path, as the Cached
-  // Interpreter's does
+  // Interpreter's does (but in an image from the disc: JitArm64_AotForm.cpp, "The gather pipe")
   jo.optimizeGatherPipe = false;
   SetBlockLinkingEnabled(false);
   SetOptimizationEnabled(true);

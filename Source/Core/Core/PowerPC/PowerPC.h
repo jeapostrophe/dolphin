@@ -168,6 +168,11 @@ struct PowerPCState
   bool pagetable_update_pending = false;
   bool m_enable_dcache = false;
 
+  // The effective address whose stores go to the gather pipe, for the compiled code of JitArm64's
+  // AOT form that adds to the pipe by itself; 0 where it must not (MMU::UpdateGatherPipeAddress).
+  // Never saved.
+  u32 aot_gather_pipe_address = 0;
+
   // What fpscr.FPRF is to be, left by the AOT form's compiled code until something looks at it
   // (SettleFPRF): the last result, whether it is a single (the common one, which zero says) or a
   // double or was settled, and beside them a later compare's FPCC with COMPARED set.
