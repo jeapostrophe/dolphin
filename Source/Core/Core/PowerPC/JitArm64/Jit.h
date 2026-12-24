@@ -205,6 +205,10 @@ public:
 
   void rlwinmx_internal(UGeckoInstruction inst, u32 sh);
 
+  // Whether this is the form of an image made from the disc (JitArm64_AotForm.cpp): the rest of these
+  // are of it alone.
+  bool AotDiscForm() const { return m_aot && m_aot->from_disc; }
+
   // Whether the register cache must leave `reg` alone: it is a HostBase's
   bool HoldsHostBase(Arm64Gen::ARM64Reg reg) const
   {
@@ -440,9 +444,6 @@ protected:
   // The RAM `em_address` is in and its offset there, or none; whether a module's text is at `base`.
   std::span<const u8> AotLiveRam(u32 em_address, u32* at);
   bool AotModuleIsAt(const JitArm64Aot::Module& m, u32 base);
-  // Whether this is the form of an image made from the disc (JitArm64_AotForm.cpp): the rest of these
-  // are of it alone.
-  bool AotDiscForm() const { return m_aot && m_aot->from_disc; }
   // Code held once ("The shared code"): at a site, the call, for a tail with the guest address the
   // block leaves for; the code just emitted at `begin`, taken out of the block for the last call;
   // and a tail whole: DISPATCHER_PC = `destination`, then what `emit` emits, which does not come
@@ -514,6 +515,9 @@ protected:
   // page's host address is in X30, and its place in the page in X0
   void EmitHostBase(const HostBase& base, s32 offset);
   void AccessThroughBase(const HostBase& base, u32 flags, Arm64Gen::ARM64Reg RS, s32 offset);
+  // The float status (JitArm64_AotForm.cpp, "The float status"): leaves `reg`, and has an op look
+  void AotLeaveFPRF(bool single, Arm64Gen::ARM64Reg reg, bool upper);
+  void AotSettleFPRF();
   // After each op: the bases it was the last to use. And all of them: what is mapped may change
   void EndHostBases();
   void ForgetHostBases();

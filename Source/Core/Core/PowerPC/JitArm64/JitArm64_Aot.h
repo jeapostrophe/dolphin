@@ -55,7 +55,8 @@
 // (MMU::SetAotForm); a loop of two blocks that only waits has its whole turns skipped ("Waits"). A
 // block's code is a function of its words, its feature flags, the HLE hooks at its ops and its
 // facts ("Facts") alone (sections of JitArm64_Aot.cpp). The blocks of an image from the disc have a
-// form of their own beyond that, far code and predicted returns among it: JitArm64_AotForm.cpp, "The form".
+// form of their own beyond that, far code and predicted returns among it:
+// JitArm64_AotForm.cpp.
 
 #pragma once
 
@@ -133,7 +134,7 @@ bool LiveCounts(Counts* counts);
 // too: a core refuses an image whose exits, returns or shared code are not as its own compiler
 // makes them, so a change to those takes a new one.
 constexpr u32 IMAGE_VERSION = 3;
-constexpr u32 DISC_IMAGE_VERSION = 5;
+constexpr u32 DISC_IMAGE_VERSION = 6;
 
 // The routine entry points an image carries, in order (offsets from the image's code start): the
 // named routines (JitArm64::AotRoutines), then the quantized loads and stores, 4 tables of 8

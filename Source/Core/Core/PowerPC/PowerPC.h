@@ -168,6 +168,15 @@ struct PowerPCState
   bool pagetable_update_pending = false;
   bool m_enable_dcache = false;
 
+  // What fpscr.FPRF is to be, left by the AOT form's compiled code until something looks at it
+  // (SettleFPRF): the last result, whether it is a single (the common one, which zero says) or a
+  // double or was settled, and beside them a later compare's FPCC with COMPARED set.
+  static constexpr u8 FPRF_OF_SINGLE = 0, FPRF_SETTLED = 1, FPRF_OF_DOUBLE = 2;
+  static constexpr u8 FPRF_COMPARED = 0x10;
+  u64 aot_fprf_result = 0;
+  u8 aot_fprf_kind = FPRF_SETTLED;
+  u8 aot_fprf_compare = 0;
+
 #ifdef _M_X86_64
   // This member exists only for the purpose of an assertion that its offset <= 0x100.
   std::tuple<> above_fits_in_first_0x100;
@@ -371,6 +380,8 @@ void CheckAndHandleBreakPointsFromJIT(PowerPCManager& power_pc);
 #define TU(ppc_state) (ppc_state).spr[SPR_TU]
 
 void RoundingModeUpdated(PowerPCState& ppc_state);
+// To be called before anything but the AOT form's compiled code reads or writes fpscr.FPRF
+void SettleFPRF(PowerPCState& ppc_state);
 void MMCRUpdated(PowerPCState& ppc_state);
 void RecalculateAllFeatureFlags(PowerPCState& ppc_state);
 

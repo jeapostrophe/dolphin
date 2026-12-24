@@ -305,6 +305,8 @@ void JitArm64::FallBackToInterpreter(UGeckoInstruction inst)
     STR(IndexType::Unsigned, WA, PPC_REG, PPCSTATE_OFF(npc));
   }
 
+  if (js.op->opinfo->flags & (FL_READ_FPRF | FL_SET_FPRF))
+    AotSettleFPRF();
   Interpreter::Instruction instr = Interpreter::GetInterpreterOp(inst);
   ABI_CallFunction(instr, &m_system.GetInterpreter(), inst.hex);
   ForgetHostBases();  // it may have changed what is mapped where
@@ -1051,6 +1053,7 @@ void JitArm64::Run()
   {
     // The AOT form's enter_code takes the PowerPCState (PPC_REG) as its argument.
     reinterpret_cast<void (*)(PowerPC::PowerPCState*)>(const_cast<u8*>(enter_code))(&m_ppc_state);
+    PowerPC::SettleFPRF(m_ppc_state);
   }
   else
   {
@@ -1074,6 +1077,7 @@ void JitArm64::SingleStep()
   if (m_aot)
   {
     reinterpret_cast<void (*)(PowerPC::PowerPCState*)>(const_cast<u8*>(enter_code))(&m_ppc_state);
+    PowerPC::SettleFPRF(m_ppc_state);
   }
   else
   {

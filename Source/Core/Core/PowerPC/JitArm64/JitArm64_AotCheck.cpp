@@ -285,6 +285,7 @@ void JitArm64::AotCheck()
     return at;
   };
   const auto take = [&](Side* side) {
+    PowerPC::SettleFPRF(ppc);
     side->state.assign(reinterpret_cast<const u8*>(&ppc),
                        reinterpret_cast<const u8*>(&ppc) + STATE_SIZE);
     side->memory.clear();

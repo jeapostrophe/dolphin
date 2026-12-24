@@ -763,6 +763,7 @@ void JitArm64::mcrfs(UGeckoInstruction inst)
 {
   INSTRUCTION_START
   JITDISABLE(bJITSystemRegistersOff);
+  AotSettleFPRF();
 
   u8 shift = 4 * (7 - inst.CRFS);
   u32 mask = 0xF << shift;
@@ -798,6 +799,7 @@ void JitArm64::mffsx(UGeckoInstruction inst)
   INSTRUCTION_START
   JITDISABLE(bJITSystemRegistersOff);
   FALLBACK_IF(inst.Rc);
+  AotSettleFPRF();
 
   auto WA = gpr.GetScopedReg();
   ARM64Reg XA = EncodeRegTo64(WA);
@@ -815,6 +817,7 @@ void JitArm64::mtfsb0x(UGeckoInstruction inst)
   INSTRUCTION_START
   JITDISABLE(bJITSystemRegistersOff);
   FALLBACK_IF(inst.Rc);
+  AotSettleFPRF();
 
   const u32 mask = 0x80000000 >> inst.CRBD;
   const u32 inverted_mask = ~mask;
@@ -844,6 +847,7 @@ void JitArm64::mtfsb1x(UGeckoInstruction inst)
   JITDISABLE(bJITSystemRegistersOff);
   FALLBACK_IF(inst.Rc);
   FALLBACK_IF(jo.fp_exceptions);
+  AotSettleFPRF();
 
   const u32 mask = 0x80000000 >> inst.CRBD;
 
@@ -879,6 +883,7 @@ void JitArm64::mtfsfix(UGeckoInstruction inst)
   JITDISABLE(bJITSystemRegistersOff);
   FALLBACK_IF(inst.Rc);
   FALLBACK_IF(jo.fp_exceptions);
+  AotSettleFPRF();
 
   u8 imm = (inst.hex >> (31 - 19)) & 0xF;
   u8 shift = 28 - 4 * inst.CRFD;
@@ -921,6 +926,7 @@ void JitArm64::mtfsfx(UGeckoInstruction inst)
   JITDISABLE(bJITSystemRegistersOff);
   FALLBACK_IF(inst.Rc);
   FALLBACK_IF(jo.fp_exceptions);
+  AotSettleFPRF();
 
   u32 mask = 0;
   for (int i = 0; i < 8; i++)

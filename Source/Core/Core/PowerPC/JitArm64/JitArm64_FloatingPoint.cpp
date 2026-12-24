@@ -27,6 +27,11 @@ void JitArm64::SetFPRFIfNeeded(bool single, ARM64Reg reg, bool upper)
 {
   if (!m_fprf || !js.op->wantsFPRF)
     return;
+  if (AotDiscForm())
+  {
+    AotLeaveFPRF(single, reg, upper);
+    return;
+  }
 
   gpr.Lock(ARM64Reg::W0, ARM64Reg::W1, ARM64Reg::W2, ARM64Reg::W3, ARM64Reg::W4, ARM64Reg::W30);
 
@@ -510,6 +515,7 @@ void JitArm64::frspx(UGeckoInstruction inst)
 void JitArm64::FloatCompare(UGeckoInstruction inst, bool upper)
 {
   const bool fprf = m_fprf && js.op->wantsFPRF;
+  const bool leaves_fprf = fprf && AotDiscForm();
 
   const u32 a = inst.FA;
   const u32 b = inst.FB;
@@ -545,9 +551,18 @@ void JitArm64::FloatCompare(UGeckoInstruction inst, bool upper)
   if (fprf)
   {
     fpscr_reg = gpr.GetScopedReg();
-    LDR(IndexType::Unsigned, fpscr_reg, PPC_REG, PPCSTATE_OFF(fpscr));
-    AND(fpscr_reg, fpscr_reg, LogicalImm(~FPCC_MASK, GPRSize::B32));
+    if (!leaves_fprf)
+    {
+      LDR(IndexType::Unsigned, fpscr_reg, PPC_REG, PPCSTATE_OFF(fpscr));
+      AND(fpscr_reg, fpscr_reg, LogicalImm(~FPCC_MASK, GPRSize::B32));
+    }
   }
+  const auto set_fpcc = [&](u32 fpcc) {
+    if (leaves_fprf)
+      MOVZ(fpscr_reg, fpcc | PowerPC::PowerPCState::FPRF_COMPARED);
+    else if (fprf)
+      ORR(fpscr_reg, fpscr_reg, LogicalImm(fpcc << FPRF_SHIFT, GPRSize::B32));
+  };
 
   {
     Arm64FPRCache::ScopedARM64Reg V0Q;
@@ -590,15 +605,13 @@ void JitArm64::FloatCompare(UGeckoInstruction inst, bool upper)
 
   // A == B
   MOVI2R(XA, 0);
-  if (fprf)
-    ORR(fpscr_reg, fpscr_reg, LogicalImm(PowerPC::CR_EQ << FPRF_SHIFT, GPRSize::B32));
+  set_fpcc(PowerPC::CR_EQ);
 
   continue1 = B();
 
   SetJumpTarget(pNaN);
   MOVI2R(XA, ~(1ULL << PowerPC::CR_EMU_LT_BIT));
-  if (fprf)
-    ORR(fpscr_reg, fpscr_reg, LogicalImm(PowerPC::CR_SO << FPRF_SHIFT, GPRSize::B32));
+  set_fpcc(PowerPC::CR_SO);
 
   if (a != b)
   {
@@ -606,15 +619,13 @@ void JitArm64::FloatCompare(UGeckoInstruction inst, bool upper)
 
     SetJumpTarget(pGreater);
     MOVI2R(XA, 1);
-    if (fprf)
-      ORR(fpscr_reg, fpscr_reg, LogicalImm(PowerPC::CR_GT << FPRF_SHIFT, GPRSize::B32));
+    set_fpcc(PowerPC::CR_GT);
 
     continue3 = B();
 
     SetJumpTarget(pLesser);
     MOVI2R(XA, ~(1ULL << PowerPC::CR_EMU_SO_BIT));
-    if (fprf)
-      ORR(fpscr_reg, fpscr_reg, LogicalImm(PowerPC::CR_LT << FPRF_SHIFT, GPRSize::B32));
+    set_fpcc(PowerPC::CR_LT);
 
     SetJumpTarget(continue2);
     SetJumpTarget(continue3);
@@ -624,10 +635,10 @@ void JitArm64::FloatCompare(UGeckoInstruction inst, bool upper)
   ASSERT_MSG(DYNA_REC, singles == (fpr.IsSingle(a, true) && fpr.IsSingle(b, true)),
              "Register allocation turned singles into doubles in the middle of fcmpX");
 
-  if (fprf)
-  {
+  if (leaves_fprf)
+    STRB(IndexType::Unsigned, fpscr_reg, PPC_REG, PPCSTATE_OFF(aot_fprf_compare));
+  else if (fprf)
     STR(IndexType::Unsigned, fpscr_reg, PPC_REG, PPCSTATE_OFF(fpscr));
-  }
 }
 
 void JitArm64::fcmpX(UGeckoInstruction inst)

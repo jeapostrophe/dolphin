@@ -400,7 +400,7 @@ static u64 LayoutHash()
   AOT_MEMBER(fpscr) AOT_MEMBER(feature_flags) AOT_MEMBER(Exceptions) AOT_MEMBER(downcount)
   AOT_MEMBER(xer_ca) AOT_MEMBER(xer_so_ov) AOT_MEMBER(xer_stringctrl) AOT_MEMBER(reserve_address)
   AOT_MEMBER(reserve) AOT_MEMBER(pagetable_update_pending) AOT_MEMBER(m_enable_dcache)
-  AOT_MEMBER(sr) AOT_MEMBER(spr) AOT_MEMBER(mem_ptr)
+  AOT_MEMBER(sr) AOT_MEMBER(spr) AOT_MEMBER(mem_ptr) AOT_MEMBER(aot_fprf_result) AOT_MEMBER(aot_fprf_kind) AOT_MEMBER(aot_fprf_compare)
   // clang-format on
 #undef AOT_MEMBER
       // the import slots and the modules' bases after them
@@ -535,6 +535,7 @@ void JitArm64::AotRegisterImports()
   obj("quantize_table", &m_quantizeTableS);
   obj("dequantize_table", &m_dequantizeTableS);
   fn("JitTrampoline", &JitTrampoline);
+  fn("PowerPC::SettleFPRF", &PowerPC::SettleFPRF);
   fn("JitBase::Dispatch", &JitBase::Dispatch);
   fn("CoreTiming::GlobalAdvance", &CoreTiming::GlobalAdvance);
   fn("CoreTiming::GlobalIdle", &CoreTiming::GlobalIdle);
@@ -1304,6 +1305,7 @@ bool JitArm64::AotOpenImage(const std::string& path, std::string* why)
 // analyzer's on live memory; otherwise load stops, and interp runs it on the Cached Interpreter.
 void JitArm64::AotMiss(u32 em_address)
 {
+  PowerPC::SettleFPRF(m_ppc_state);  // for the Cached Interpreter
   // A block the Cached Interpreter holds already missed the image when it was first reached
   if (m_aot_ci && m_aot_ci->AotHasBlock())
   {

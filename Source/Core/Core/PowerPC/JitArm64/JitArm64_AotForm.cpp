@@ -10,6 +10,7 @@
 // - What seldom runs is after the block, not in its way (JitArm64::DoJitInOneRange).
 // - Page lookups are shared ("Page lookups", below).
 // - A fused multiply-add's error terms are worked out only where its result is a tie.
+// - The class of a float result is worked out when something reads it ("The float status").
 //
 // The exits (JitArm64::AotWriteLinkedExit). A link's slot (JitArm64_Aot.cpp, "Links") holds null
 // while its block is not installed. An exit with time left goes on to its block where the slot
@@ -411,6 +412,68 @@ void JitArm64::AccessThroughBase(const HostBase& base, u32 flags, ARM64Reg RS, s
   }
   if (!store)
     ByteswapAfterLoad(this, &m_float_emit, value, value, flags, true, false);
+}
+
+// The float status. An op's result has its class put in FPSCR's FPRF bits, a compare's outcome in
+// four of the five; and next to nothing reads them but a thread switch, which saves FPSCR. So the
+// blocks leave the result and the outcome beside FPSCR, and what they come to is worked out
+// (PowerPC::SettleFPRF) by whatever is to read or change those bits: the ops that name FPSCR,
+// here or in the interpreter, a block the Cached Interpreter runs, a state being saved, and the end
+// of a run. The rest of FPSCR is always as it should be.
+void JitArm64::AotLeaveFPRF(bool single, ARM64Reg reg, bool upper)
+{
+  using State = PowerPC::PowerPCState;
+  const s32 at = static_cast<s32>(PPCSTATE_OFF(aot_fprf_result));
+  if (upper)
+  {
+    auto value = gpr.GetScopedReg();
+    m_float_emit.UMOV(32, value, reg, 1);
+    STR(IndexType::Unsigned, value, PPC_REG, at);
+  }
+  else if (IsVector(reg))
+  {
+    m_float_emit.STR(single ? 32 : 64, IndexType::Unsigned,
+                     single ? EncodeRegToSingle(reg) : EncodeRegToDouble(reg), PPC_REG, at);
+  }
+  else
+  {
+    STR(IndexType::Unsigned, single ? EncodeRegTo32(reg) : EncodeRegTo64(reg), PPC_REG, at);
+  }
+  // and no compare since
+  static_assert(PPCSTATE_OFF(aot_fprf_kind) + 1 == PPCSTATE_OFF(aot_fprf_compare));
+  static_assert(State::FPRF_OF_SINGLE == 0);
+  if (single)
+  {
+    STRH(IndexType::Unsigned, ARM64Reg::WZR, PPC_REG, PPCSTATE_OFF(aot_fprf_kind));
+    return;
+  }
+  auto kind = gpr.GetScopedReg();
+  MOVZ(kind, State::FPRF_OF_DOUBLE);
+  STRH(IndexType::Unsigned, kind, PPC_REG, PPCSTATE_OFF(aot_fprf_kind));
+}
+
+void JitArm64::AotSettleFPRF()
+{
+  if (!AotDiscForm())
+    return;
+  FixupBranch left, back;
+  {
+    auto kind = gpr.GetScopedReg();
+    LDRH(IndexType::Unsigned, kind, PPC_REG, PPCSTATE_OFF(aot_fprf_kind));
+    SUB(kind, kind, PowerPC::PowerPCState::FPRF_SETTLED);
+    left = CBNZ(kind);
+  }
+  InFarCode([&] {
+    SetJumpTarget(left);
+    const BitSet32 gprs = gpr.GetCallerSavedUsed(), fprs = fpr.GetCallerSavedUsed();
+    ABI_PushRegisters(gprs);
+    m_float_emit.ABI_PushRegisters(fprs, ARM64Reg::X30);
+    ABI_CallFunction(&PowerPC::SettleFPRF, PPC_REG);
+    m_float_emit.ABI_PopRegisters(fprs, ARM64Reg::X30);
+    ABI_PopRegisters(gprs);
+    back = B();
+  });
+  SetJumpTarget(back);
 }
 
 void JitArm64::EndHostBases()

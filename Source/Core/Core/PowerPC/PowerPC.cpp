@@ -80,6 +80,7 @@ void PowerPCManager::DoState(PointerWrap& p)
   // endian and TL comes first :)
 
   const std::array<u32, 16> old_sr = m_ppc_state.sr;
+  SettleFPRF(m_ppc_state);
 
   p.DoArray(m_ppc_state.gpr);
   p.Do(m_ppc_state.pc);
@@ -166,6 +167,7 @@ void PowerPCManager::ResetRegisters()
   m_ppc_state.spr[SPR_ECID_M] = 0x1840c00d;
   m_ppc_state.spr[SPR_ECID_L] = 0x82bb08e8;
 
+  SettleFPRF(m_ppc_state);
   m_ppc_state.fpscr.Hex = 0;
   m_ppc_state.pc = 0;
   m_ppc_state.npc = 0;
@@ -694,6 +696,21 @@ void PowerPCState::UpdateFPRFDouble(double dvalue)
 void PowerPCState::UpdateFPRFSingle(float fvalue)
 {
   fpscr.FPRF = Common::ClassifyFloat(fvalue);
+}
+
+void SettleFPRF(PowerPCState& ppc_state)
+{
+  if (ppc_state.aot_fprf_kind == PowerPCState::FPRF_OF_SINGLE)
+    ppc_state.UpdateFPRFSingle(std::bit_cast<float>(static_cast<u32>(ppc_state.aot_fprf_result)));
+  else if (ppc_state.aot_fprf_kind == PowerPCState::FPRF_OF_DOUBLE)
+    ppc_state.UpdateFPRFDouble(std::bit_cast<double>(ppc_state.aot_fprf_result));
+  if (ppc_state.aot_fprf_compare)
+  {
+    ppc_state.fpscr.FPRF = (ppc_state.fpscr.FPRF & ~(FPCC_MASK >> FPRF_SHIFT)) |
+                           (ppc_state.aot_fprf_compare & ~PowerPCState::FPRF_COMPARED);
+  }
+  ppc_state.aot_fprf_kind = PowerPCState::FPRF_SETTLED;
+  ppc_state.aot_fprf_compare = 0;
 }
 
 void RoundingModeUpdated(PowerPCState& ppc_state)

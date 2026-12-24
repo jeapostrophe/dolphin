@@ -12,10 +12,12 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include "Common/ChunkFile.h"
 #include "Common/CommonTypes.h"
 #include "Core/Config/MainSettings.h"
 #include "Core/CoreTiming.h"
@@ -76,9 +78,31 @@ public:
     Op(D(ORI, rd, rd, value));
   }
   u32 At(const std::string& name) const { return m_labels.at(name); }
+  // The address of a place named later
+  void LiAt(u32 rd, const std::string& name, u32 high = 0)
+  {
+    m_addresses.push_back({m_words.size(), name, high});
+    Li(rd, 0);
+  }
+  // `word` put at `name` by the program, translated (DBAT2) or not: r7 to r9 are its own
+  void Rewrite(const std::string& name, u32 word, bool translated)
+  {
+    Li(8, word);
+    LiAt(9, name, translated ? 0xC000 : 0);
+    LiAt(7, name);
+    Op(X(31, 8, 0, 9, 151));  // stwx r8, 0, r9
+    Op(X(31, 0, 0, 9, 54));   // dcbst
+    Op(X(31, 0, 0, 7, 982));  // icbi, of the address it is fetched at
+    Op(0x4c00012c);           // isync
+  }
   std::vector<u32> Words() const
   {
     std::vector<u32> words = m_words;
+    for (const auto& [i, name, high] : m_addresses)
+    {
+      words[i] |= high | m_labels.at(name) >> 16;
+      words[i + 1] |= m_labels.at(name) & 0xffff;
+    }
     for (const auto& [i, name] : m_branches)
     {
       const u32 mask = words[i] >> 26 == 18 ? 0x03fffffc : 0xfffc;
@@ -90,6 +114,7 @@ public:
 private:
   std::vector<u32> m_words;
   std::vector<std::pair<size_t, std::string>> m_branches;
+  std::vector<std::tuple<size_t, std::string, u32>> m_addresses;
   std::unordered_map<std::string, u32> m_labels;
 };
 constexpr u32 B = 0x48000000, BL = 0x48000001, BNE = 0x40820000;
@@ -133,15 +158,15 @@ size_t s_deep_at_read, s_deep_at_slice;
 
 void Look(Core::System& system, u64 last, s64)
 {
-  const auto& ppc = system.GetPPCState();
-  Snapshot s{ppc.pc,
-             ppc.spr[SPR_LR],
-             ppc.spr[SPR_CTR],
-             ppc.cr.Get(),
-             ppc.xer_ca,
-             ppc.fpscr.Hex & ~0x800u,
-             {},
-             {},
+  auto& ppc = system.GetPPCState();
+  // The float status as it would be read now, which leaves it as unread as it was
+  const auto left = std::pair(ppc.aot_fprf_kind, ppc.aot_fprf_compare);
+  const u32 before = ppc.fpscr.Hex;
+  PowerPC::SettleFPRF(ppc);
+  const u32 fpscr = ppc.fpscr.Hex & ~0x800u;
+  ppc.fpscr.Hex = before;
+  std::tie(ppc.aot_fprf_kind, ppc.aot_fprf_compare) = left;
+  Snapshot s{ppc.pc, ppc.spr[SPR_LR], ppc.spr[SPR_CTR], ppc.cr.Get(), ppc.xer_ca, fpscr, {}, {},
              {}};
   std::copy_n(ppc.gpr, 32, s.gpr.begin());
   for (u32 i = 0; i < 64; i++)
@@ -195,6 +220,9 @@ Result RunProgram(const Program& p, bool image)
     ppc.spr[SPR_DBAT0U + 2 * i] = (LOGICAL + i * PAGE) | 3;
     ppc.spr[SPR_DBAT0L + 2 * i] = PAGES[i] | 2;
   }
+  // Physical memory from its start, uncached: the devices, and RAM again
+  ppc.spr[SPR_DBAT2U] = 0xC0001FFF;
+  ppc.spr[SPR_DBAT2L] = 0x2A;
   system.GetMMU().DBATUpdated();
   HID2(ppc).PSE = 1;
   HID2(ppc).LSQE = 1;
@@ -550,6 +578,135 @@ TEST(JitArm64AotForm, OpsLeftToTheInterpreter)
   c.Label("end");
   c.To(B, "end");
   ExpectAsInterpreted({c.Words(), {}, false, 60, 9});
+}
+
+// Results of every class, single, double and paired, and compares after them, with every op that
+// names FPSCR between.
+TEST(JitArm64AotForm, TheFloatStatusIsThereWhenLookedAt)
+{
+  constexpr u32 MFFS = 0xfc00048e;
+  const std::vector<u64> doubles = {0x3ff8000000000000, 0xbff8000000000000, 0,
+                                    0x8000000000000000, 0x7ff0000000000000, 0xfff0000000000000,
+                                    0x7ff8000000000001, 0x0000000000001234, 0x8000000000001234,
+                                    0x3810000000000000,  // a denormal as a single
+                                    0xb7f0000000000000};
+  std::vector<std::pair<u32, u32>> data;
+  for (u32 i = 0; i < doubles.size(); i++)
+  {
+    data.emplace_back(DATA + 0x100 + 8 * i, static_cast<u32>(doubles[i] >> 32));
+    data.emplace_back(DATA + 0x104 + 8 * i, static_cast<u32>(doubles[i]));
+  }
+  Code c;
+  c.Li(3, DATA + 0x100);
+  c.Li(4, DATA + 0x300);
+  c.Op(D(ADDI, 20, 0, static_cast<u32>(doubles.size())));
+  c.Op(D(LFD, 0, 3, 0));  // 1.5
+  const auto save = [&](u32 at) {
+    c.Op(MFFS | 9 << 21);
+    c.Op(D(STFD, 9, 4, at));
+  };
+  c.Label("loop");
+  c.Op(D(LFD, 1, 3, 0));
+  c.Op(A(63, 2, 1, 0, 0, 25));  // fmul f2, f1, f0
+  c.To(B, "next");              // (so that the block ends on it)
+  c.Label("next");
+  save(0x00);
+  c.Op(A(59, 3, 1, 0, 0, 25));  // fmuls f3, f1, f0
+  c.To(B, "compare");
+  c.Label("compare");
+  c.Op(X(63, 1 << 2, 1, 0, 0));  // fcmpu cr1, f1, f0: the class bit is still the product's
+  save(0x08);
+  c.Op(X(63, 2 << 2, 0, 1, 32));  // fcmpo cr2, f0, f1
+  c.To(B, "sum");
+  c.Label("sum");
+  c.Op(X(4, 4, 1, 1, 21));           // ps_add f4, f1, f1
+  c.Op(X(4, 5, 4, 0, 11) | 1 << 6);  // ps_sum1 f5, f4, f1, f0
+  c.To(B, "bits");
+  c.Label("bits");
+  save(0x20);
+  c.Op(0xfc00004c | 17 << 21);  // mtfsb1 17
+  c.Op(A(63, 6, 1, 0, 1, 21));  // fadd f6, f1, f1
+  c.To(B, "more");
+  c.Label("more");
+  c.Op(0xfc00008c | 16 << 21);  // mtfsb0 16
+  save(0x10);
+  c.Op(A(63, 6, 1, 0, 1, 20));           // fsub f6, f1, f1
+  c.Op(0xfc00010c | 4 << 23 | 5 << 12);  // mtfsfi cr4, 5
+  save(0x18);
+  c.Op(X(63, 7, 0, 1, 12));                 // frsp f7, f1
+  c.Op(0xfc000080 | 5 << 23 | 4 << 18);     // mcrfs cr5, cr4
+  c.Op(X(63, 8, 0, 1, 14));                 // fctiw f8, f1
+  c.Op(0xfc00058e | 0x08 << 17 | 0 << 11);  // mtfsf 0x08, f0
+  c.Op(X(63, 7, 0, 1, 12) | 1);             // frsp. f7, f1: by the interpreter
+  c.Op(X(63, 3 << 2, 1, 0, 0));             // fcmpu cr3, f1, f0
+  c.Op(D(ADDI, 3, 3, 8));
+  c.Op(D(ADDI, 4, 4, 4));
+  c.Op(D(ADDIC_RC, 20, 20, 0xffff));
+  c.To(BNE, "loop");
+  c.Label("end");
+  c.To(B, "end");
+  ExpectAsInterpreted({c.Words(), data, false, 900, 3});
+}
+
+// The same left to a block that is not as the image has it, which the Cached Interpreter runs: a
+// compare and an mffs there are of the result before them.
+TEST(JitArm64AotForm, AMissedBlockSettlesTheFloatStatus)
+{
+  Code c;
+  c.Op(D(ADDI, 3, 0, 12));
+  c.Li(10, DATA + 0x100);
+  c.Op(D(LFD, 1, 10, 0));
+  c.Rewrite("target", D(ADDI, 4, 4, 0x100), false);
+  c.Label("loop");
+  c.Op(A(63, 2, 1, 0, 1, 21));  // fadd f2, f1, f1: of a class with the bit a compare leaves
+  c.Op(D(11, 0, 3, 0x7000));
+  c.To(BNE, "target");  // always, and never followed
+  c.Label("back");
+  c.Op(D(ADDIC_RC, 3, 3, 0xffff));
+  c.To(BNE, "loop");
+  c.Label("end");
+  c.To(B, "end");
+  c.Label("target");
+  c.Op(D(ADDI, 4, 4, 1));
+  c.Op(X(63, 1 << 2, 1, 1, 0));  // fcmpu cr1, f1, f1
+  c.Op(0xfc00048e | 9 << 21);    // mffs f9
+  c.Op(D(STFD, 9, 10, 8));
+  c.To(B, "back");
+  const Result image =
+      ExpectAsInterpreted({c.Words(), {{DATA + 0x100, 0x80000000}, {DATA + 0x104, 0}}});
+  EXPECT_GT(image.interpreted, 10u);
+}
+
+// The same left to a saved state, and what is worked out.
+TEST(JitArm64AotForm, TheFloatStatusIsLeftToNobodyElse)
+{
+  Machine machine;
+  auto& ppc = machine.system.GetPPCState();
+  const auto leave = [&ppc](double result, u8 compare) {
+    ppc.fpscr.Hex = 0x4;
+    ppc.aot_fprf_result = std::bit_cast<u64>(result);
+    ppc.aot_fprf_kind = PowerPC::PowerPCState::FPRF_OF_DOUBLE;
+    ppc.aot_fprf_compare = compare;
+  };
+  leave(-0.0, 0);
+  std::vector<u8> saved(16 << 20);
+  u8* at = saved.data();
+  PointerWrap write(&at, saved.size(), PointerWrap::Mode::Write);
+  machine.system.GetPowerPC().DoState(write);
+  ASSERT_TRUE(write.IsWriteMode());
+  EXPECT_EQ(ppc.fpscr.Hex, 0x12004u);
+  // what is unread when a state is loaded is not that state's
+  leave(1.0, 0);
+  at = saved.data();
+  PointerWrap read(&at, saved.size(), PointerWrap::Mode::Read);
+  machine.system.GetPowerPC().DoState(read);
+  PowerPC::SettleFPRF(ppc);
+  EXPECT_EQ(ppc.fpscr.Hex, 0x12004u);
+  leave(-0.0, PowerPC::PowerPCState::FPRF_COMPARED | PowerPC::CR_GT);
+  PowerPC::SettleFPRF(ppc);
+  EXPECT_EQ(ppc.fpscr.Hex, 0x14004u);
+  PowerPC::SettleFPRF(ppc);
+  EXPECT_EQ(ppc.fpscr.Hex, 0x14004u);
 }
 
 // A wait skipped at an exit whose block is not installed yet: with time left, that block is looked
